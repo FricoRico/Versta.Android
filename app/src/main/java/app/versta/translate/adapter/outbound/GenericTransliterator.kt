@@ -64,7 +64,7 @@ class GenericTransliterator(
 ) : Transliteration {
     private var _transliterator: Transliterator? = null
 
-    override fun transliterate(text: String): String = _transliterator?.transliterate(text) ?: ""
+    override suspend fun transliterate(text: String): String = _transliterator?.transliterate(text) ?: ""
 
     private fun isSupported(script: Int): Boolean = scriptMapping.containsKey(script)
 

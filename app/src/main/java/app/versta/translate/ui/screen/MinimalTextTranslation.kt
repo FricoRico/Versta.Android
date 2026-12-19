@@ -48,6 +48,7 @@ import app.versta.translate.ui.component.MinimalLanguageSelector
 import app.versta.translate.ui.component.TextToSpeechButton
 import app.versta.translate.ui.theme.FilledIconButtonDefaults
 import app.versta.translate.ui.theme.spacing
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.max
 
@@ -91,10 +92,29 @@ fun MinimalTextTranslation(
     val textToSpeechScope = rememberCoroutineScope()
 
     fun onTextToSpeech() {
+        val text = textTranslationViewModel.translated.value
+        if (text.isEmpty()) {
+            return
+        }
+
+        val resultIdentity = textTranslationViewModel.resultRevision.value
+        val target = targetLanguage
+
         textToSpeechScope.launch {
+            val language = languageViewModel.targetLanguage.first() ?: return@launch
+            if (target == null || language != target) {
+                return@launch
+            }
+            if (textTranslationViewModel.resultRevision.value != resultIdentity) {
+                return@launch
+            }
+            if (textTranslationViewModel.translated.value != text) {
+                return@launch
+            }
+
             textToSpeechViewModel.synthesize(
-                text = translated,
-                language = targetLanguage!!,
+                text = text,
+                language = language,
             )
         }
     }
@@ -108,15 +128,16 @@ fun MinimalTextTranslation(
             return
         }
 
-        translationScope.launch {
-            if (!languageViewModel.modelAvailable()) {
-                languageViewModel.setLanguageSuggestionState(true) {
-                    translate(input)
-                }
-                return@launch
-            }
+        val request = textTranslationViewModel.reserveTranslation(input) ?: return
 
-            textTranslationViewModel.translate(input)
+        translationScope.launch {
+            submitTextTranslation(
+                textTranslationViewModel = textTranslationViewModel,
+                languageViewModel = languageViewModel,
+                scope = translationScope,
+                text = input,
+                request = request,
+            )
         }
     }
 
@@ -139,6 +160,12 @@ fun MinimalTextTranslation(
     ) {
         MinimalLanguageSelector(
             languageViewModel = languageViewModel,
+            onLanguageSwapStart = {
+                textTranslationViewModel.beginLanguageSwap(promote = false)
+            },
+            onLanguageSwap = { swapId, success ->
+                textTranslationViewModel.completeLanguageSwap(swapId, success)
+            },
         )
 
         MinimalTextTranslationOutput(

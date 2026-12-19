@@ -80,6 +80,7 @@ import app.versta.translate.ui.component.TextFieldDefaults
 import app.versta.translate.ui.component.TextToSpeechButton
 import app.versta.translate.ui.theme.FilledIconButtonDefaults
 import app.versta.translate.ui.theme.spacing
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.max
 
@@ -131,9 +132,8 @@ fun TextTranslationLegacy(
         false,
     )
 
-    val languageOptions by languageViewModel.languageOptions.collectAsStateWithLifecycle(null)
-
     val targetLanguage by languageViewModel.targetLanguage.collectAsStateWithLifecycle(null)
+    val languageOptions by languageViewModel.languageOptions.collectAsStateWithLifecycle(null)
 
     val sheetScope = rememberCoroutineScope()
     val scaffoldState =
@@ -153,31 +153,44 @@ fun TextTranslationLegacy(
 
     val textToSpeechScope = rememberCoroutineScope()
 
+    // A direct menu change must still hide the sheet and stop speech; the
+    // view-model clear happens through the direction state machine, not here.
+    LaunchedEffect(languageOptions) {
+        scaffoldState.bottomSheetState.hide()
+        textToSpeechViewModel.cancelSynthesis()
+    }
+
     fun translate(input: String) {
         if (input.isEmpty()) {
             return
         }
 
+        val request = textTranslationViewModel.reserveTranslation(input) ?: return
+
         sheetScope.launch {
-            if (!languageViewModel.modelAvailable()) {
-                languageViewModel.setLanguageSuggestionState(true) {
-                    translate(input)
-                }
-                return@launch
-            }
-
-            textTranslationViewModel.translate(input)
-
-            scaffoldState.bottomSheetState.expand()
-
-            when {
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> {
-                    focusManager.moveFocus(FocusDirection.Down)
-                    keyboardController?.hide()
+            submitTextTranslation(
+                textTranslationViewModel = textTranslationViewModel,
+                languageViewModel = languageViewModel,
+                scope = sheetScope,
+                text = input,
+                request = request,
+            ) {
+                sheetScope.launch {
+                    if (!textTranslationViewModel.isRequestCurrent(request)) {
+                        return@launch
+                    }
+                    scaffoldState.bottomSheetState.expand()
                 }
 
-                else -> {
-                    focusManager.clearFocus()
+                when {
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> {
+                        focusManager.moveFocus(FocusDirection.Down)
+                        keyboardController?.hide()
+                    }
+
+                    else -> {
+                        focusManager.clearFocus()
+                    }
                 }
             }
         }
@@ -204,10 +217,31 @@ fun TextTranslationLegacy(
     }
 
     fun onTextToSpeech() {
+        val text = textTranslationViewModel.translated.value
+        if (text.isEmpty()) {
+            return
+        }
+
+        // Bind to the exact result shown at tap time and the target it was
+        // translated for, so asymmetric or swapped directions never speak.
+        val resultIdentity = textTranslationViewModel.resultRevision.value
+        val target = targetLanguage
+
         textToSpeechScope.launch {
+            val language = languageViewModel.targetLanguage.first() ?: return@launch
+            if (target == null || language != target) {
+                return@launch
+            }
+            if (textTranslationViewModel.resultRevision.value != resultIdentity) {
+                return@launch
+            }
+            if (textTranslationViewModel.translated.value != text) {
+                return@launch
+            }
+
             textToSpeechViewModel.synthesize(
-                text = translated,
-                language = targetLanguage!!,
+                text = text,
+                language = language,
             )
         }
     }
@@ -226,11 +260,23 @@ fun TextTranslationLegacy(
         translate(input)
     }
 
-    fun onSwapLanguages() {
-        textTranslationViewModel.setInput(translated)
+    fun onSwapLanguages(): Long {
+        val swapId = textTranslationViewModel.beginLanguageSwap()
 
-        clearTranslation()
+        sheetScope.launch {
+            scaffoldState.bottomSheetState.hide()
+        }
+
         cancelTextToSpeech()
+
+        return swapId
+    }
+
+    fun onLanguageSwapCompleted(
+        swapId: Long,
+        success: Boolean,
+    ) {
+        textTranslationViewModel.completeLanguageSwap(swapId, success)
     }
 
     fun onCopy() {
@@ -239,10 +285,6 @@ fun TextTranslationLegacy(
 
     fun onShare() {
         textTranslationViewModel.shareTranslatedText(context)
-    }
-
-    LaunchedEffect(languageOptions) {
-        clearTranslation()
     }
 
     LaunchedEffect(translateOnInput) {
@@ -288,8 +330,11 @@ fun TextTranslationLegacy(
             ) {
                 LanguageSelector(
                     languageViewModel = languageViewModel,
-                    onLanguageSwap = {
+                    onLanguageSwapStart = {
                         onSwapLanguages()
+                    },
+                    onLanguageSwap = { swapId, success ->
+                        onLanguageSwapCompleted(swapId, success)
                     },
                 )
                 Column(

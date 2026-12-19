@@ -25,7 +25,8 @@ const val AUTO_DETECT_ISO_CODE = "auto-detect"
 
 class AutoDetectLanguage : LanguageOption {
     override val locale: Locale? = null
-    override val name: String = MainApplication.context.getString(R.string.detect_language)
+    override val name: String
+        get() = MainApplication.context.getString(R.string.detect_language)
     override val isoCode: String = AUTO_DETECT_ISO_CODE
 }
 

@@ -125,7 +125,6 @@ class BubbleActivity : ComponentActivity() {
         val input = intent.getStringExtra("input")
         if (input != null) {
             lifecycleScope.launch {
-                MainApplication.module.languageViewModel.detectLanguage(input)
                 MainApplication.module.textTranslationViewModel.setInput(input)
             }
         }

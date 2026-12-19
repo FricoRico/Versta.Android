@@ -272,15 +272,16 @@ fun FloatingTextTranslationInputBar(
             return
         }
 
-        submitScope.launch {
-            if (!languageViewModel.modelAvailable()) {
-                languageViewModel.setLanguageSuggestionState(true) {
-                    onSubmit(text)
-                }
-                return@launch
-            }
+        val request = textTranslationViewModel.reserveTranslation(text) ?: return
 
-            textTranslationViewModel.translate(text)
+        submitScope.launch {
+            submitTextTranslation(
+                textTranslationViewModel = textTranslationViewModel,
+                languageViewModel = languageViewModel,
+                scope = submitScope,
+                text = text,
+                request = request,
+            )
         }
     }
 

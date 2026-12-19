@@ -17,6 +17,7 @@ import app.versta.translate.core.entity.ExternalLanguagePairDefinition
 import app.versta.translate.core.entity.Language
 import app.versta.translate.core.entity.LanguageOption
 import app.versta.translate.core.entity.LanguagePair
+import app.versta.translate.core.entity.PivotPairModelFiles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -58,7 +59,14 @@ class LanguageViewModel(
     val languageSuggestionOnCompleteCallback: StateFlow<((ExternalLanguagePairDefinition) -> Unit)?> =
         _languageSuggestionOnCompleteCallback.asStateFlow()
 
-    private val _autoDetectInput = MutableStateFlow("")
+    private data class AutoDetectInput(
+        val revision: Long,
+        val text: String,
+    )
+
+    private val _autoDetectInput = MutableStateFlow(AutoDetectInput(0L, ""))
+    private val _autoDetection = MutableStateFlow(AutoDetection(0L, null))
+    override val autoDetection: Flow<AutoDetection> = _autoDetection.asStateFlow()
     val autoDetectLanguage = MutableStateFlow<Language?>(null)
 
     private val downloadManager =
@@ -195,6 +203,13 @@ class LanguageViewModel(
     suspend fun modelAvailable(): Boolean = languageModelFiles.first() != null
 
     /**
+     * Resolves model availability for the exact ordered [pair] the caller is
+     * about to translate, not for an untagged best-effort selection.
+     */
+    override suspend fun modelFilesFor(pair: LanguagePair): PivotPairModelFiles? =
+        languageRepository.getLanguageModel(pair, pivotTranslationEnabled.first())
+
+    /**
      * Sets the source language.
      */
     fun setSourceLanguage(language: LanguageOption): Job {
@@ -299,43 +314,48 @@ class LanguageViewModel(
     /**
      * Detect the language of the given text.
      */
-    fun detectLanguage(text: String) {
+    fun detectLanguage(
+        text: String,
+        revision: Long,
+    ) {
         val result = _languageDetector.detectLanguage(text)
 
-        if (result == null || !result.isReliable) {
-            return
-        }
-
         viewModelScope.launch {
-            if (sourceLanguages
-                    .first()
-                    .any { it.isoCode == result.language } ||
-                languageModels
-                    .first()
-                    .any { it.pair.source.isoCode == result.language }
-            ) {
-                setAutoDetectLanguage(result.language)
+            if (revision != _autoDetectInput.value.revision) {
+                return@launch
             }
-        }
-    }
 
-    /**
-     * Set the detected language.
-     */
-    private fun setAutoDetectLanguage(isoCode: String) {
-        if (isoCode == AUTO_DETECT_UNKNOWN_CODE) {
-            autoDetectLanguage.value = null
-            return
-        }
+            val detected =
+                if (result != null && result.isReliable && result.language != AUTO_DETECT_UNKNOWN_CODE) {
+                    val supported =
+                        sourceLanguages
+                            .first()
+                            .any { it.isoCode == result.language } ||
+                            languageModels
+                                .first()
+                                .any { it.pair.source.isoCode == result.language }
 
-        autoDetectLanguage.value = Language.fromIsoCode(isoCode)
+                    if (supported) Language.fromIsoCode(result.language) else null
+                } else {
+                    null
+                }
+
+            if (revision != _autoDetectInput.value.revision) {
+                return@launch
+            }
+
+            // Publish detection and its input revision together so callers
+            // cannot pair a new revision with an older detected language.
+            _autoDetection.value = AutoDetection(revision, detected)
+            autoDetectLanguage.value = detected
+        }
     }
 
     @OptIn(FlowPreview::class)
     private fun autoDetectLanguage() {
         viewModelScope.launch(Dispatchers.Default) {
             _autoDetectInput.debounce(300).collect {
-                detectLanguage(it)
+                detectLanguage(it.text, it.revision)
             }
         }
     }
@@ -343,8 +363,11 @@ class LanguageViewModel(
     /**
      * Set the input.
      */
-    override fun setAutoDetectInput(text: String) {
-        _autoDetectInput.value = text
+    override fun setAutoDetectInput(
+        text: String,
+        revision: Long,
+    ) {
+        _autoDetectInput.value = AutoDetectInput(revision, text)
     }
 
     init {

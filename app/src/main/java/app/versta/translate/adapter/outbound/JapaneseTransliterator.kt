@@ -11,7 +11,7 @@ class JapaneseTransliterator : Transliteration {
     private val _analyzer = Tokenizer.Builder().build()
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    override fun transliterate(text: String): String {
+    override suspend fun transliterate(text: String): String {
         val converted = convertToFurigana(text)
 
         return _transliterator.transliterate(converted)

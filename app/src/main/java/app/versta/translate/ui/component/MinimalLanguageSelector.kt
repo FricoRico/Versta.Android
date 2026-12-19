@@ -31,6 +31,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,14 +57,17 @@ import app.versta.translate.core.entity.LanguageOption
 import app.versta.translate.core.model.LanguageType
 import app.versta.translate.core.model.LanguageViewModel
 import app.versta.translate.ui.theme.spacing
+import kotlinx.coroutines.launch
 
 @Composable
 fun MinimalLanguageSelector(
     languageViewModel: LanguageViewModel,
     modifier: Modifier = Modifier,
-    onLanguageSwap: () -> Unit = {},
+    onLanguageSwapStart: () -> Long = { 0L },
+    onLanguageSwap: (Long, Boolean) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val swapScope = rememberCoroutineScope()
 
     val sourceLanguage by languageViewModel.sourceLanguage.collectAsStateWithLifecycle(null)
     val targetLanguage by languageViewModel.targetLanguage.collectAsStateWithLifecycle(null)
@@ -168,8 +172,12 @@ fun MinimalLanguageSelector(
             FilledIconButton(
                 enabled = canSwapLanguages,
                 onClick = {
-                    languageViewModel.swapLanguages().invokeOnCompletion {
-                        onLanguageSwap()
+                    val swapId = onLanguageSwapStart()
+                    val job = languageViewModel.swapLanguages()
+                    job.invokeOnCompletion { cause ->
+                        swapScope.launch {
+                            onLanguageSwap(swapId, cause == null)
+                        }
                     }
                 },
                 modifier =

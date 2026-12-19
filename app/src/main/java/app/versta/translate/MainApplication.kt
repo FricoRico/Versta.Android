@@ -192,6 +192,12 @@ class ApplicationModule(
                     component = {
                         LanguageSelector(
                             languageViewModel = languageViewModel,
+                            onLanguageSwapStart = {
+                                textTranslationViewModel.beginLanguageSwap(promote = false)
+                            },
+                            onLanguageSwap = { swapId, success ->
+                                textTranslationViewModel.completeLanguageSwap(swapId, success)
+                            },
                         )
                     },
                 ),

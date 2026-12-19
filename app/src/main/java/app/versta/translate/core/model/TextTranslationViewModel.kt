@@ -5,28 +5,37 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.versta.translate.adapter.outbound.TransliterationAdapter
+import app.versta.translate.adapter.outbound.DefaultTransliteratorFactory
+import app.versta.translate.adapter.outbound.Transliteration
+import app.versta.translate.adapter.outbound.TransliteratorFactory
 import app.versta.translate.core.entity.AutoDetectLanguage
+import app.versta.translate.core.entity.Language
+import app.versta.translate.core.entity.LanguageOptionPair
 import app.versta.translate.core.entity.LanguagePair
-import kotlinx.coroutines.CoroutineScope
+import app.versta.translate.core.entity.PivotPairModelFiles
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 @OptIn(FlowPreview::class)
 class TextTranslationViewModel(
     private val translationViewModel: TranslationRunner,
     private val languageViewModel: TranslationLanguageProvider,
+    private val workerDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val transliteratorFactory: TransliteratorFactory = DefaultTransliteratorFactory,
 ) : ViewModel() {
     private val _loadingProgress = MutableStateFlow<LoadingProgress>(LoadingProgress.Idle)
     val loadingProgress: Flow<LoadingProgress> = _loadingProgress.asStateFlow().sample(10)
@@ -49,59 +58,311 @@ class TextTranslationViewModel(
     private val _translatedTransliteration = MutableStateFlow("")
     val translatedTransliteration = _translatedTransliteration
 
-    private val _languageModelFiles = languageViewModel.languageModelFiles.distinctUntilChanged()
     private val _languageOptions = languageViewModel.languageOptions.distinctUntilChanged()
     private val _languages = languageViewModel.languagePair.distinctUntilChanged()
 
-    private var _inputTransliterator: TransliterationAdapter? = null
-    private var _translationTransliterator: TransliterationAdapter? = null
+    private var _inputTransliterator: Transliteration? = null
+    private var _translationTransliterator: Transliteration? = null
+    private var _transliteratorTargetCode: String? = null
 
-    private val _translationScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    private val _transliterationScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val _inputRevision = MutableStateFlow(0L)
+    private val _swapPending = MutableStateFlow(false)
+    private val _resultRevision = MutableStateFlow(0L)
+
+    /** Monotonic identity of the currently displayed translation result. */
+    val resultRevision = _resultRevision.asStateFlow()
+
+    @VisibleForTesting
+    internal fun installedTransliteratorTarget(): String? = _transliteratorTargetCode
+
+    @VisibleForTesting
+    internal fun installedTransliterator(): Transliteration? = _translationTransliterator
+
+    private var requestSequence = 0L
+    private var transliteratorRevision = 0L
+    private var observedDirection: DirectionKey? = null
+    private var observedOptions: LanguageOptionPair? = null
+    private var hasObservedDirection = false
+    private var publishedDirection: DirectionKey? = null
+    private var loadedTargetCode: String? = null
+    private var activeSwapId = 0L
+
+    private var pendingPromotion: PendingPromotion? = null
+    private var pendingSwapCompleted = false
+    private var pendingSwapObserved = false
+    private var swapBaseline: DirectionKey? = null
+    private var swapExpectedReverse: DirectionKey? = null
+    private var latestSelection: Selection? = null
+
+    private var reservedTargetRequest: Long = -1L
+    private var reservedTargetCode: String? = null
+    private var retriedRequest: Long = -1L
+
+    private val autoDetection = languageViewModel.autoDetection
+
+    private val selection: Flow<Selection> =
+        combine(
+            _languageOptions,
+            _languages,
+            autoDetection,
+            _inputRevision,
+            _swapPending,
+        ) { options, pair, detection, inputRevision, swapPending ->
+            Selection(options, pair, detection, inputRevision, swapPending)
+        }
+
+    private data class Selection(
+        val options: LanguageOptionPair?,
+        val pair: LanguagePair?,
+        val detection: AutoDetection,
+        val inputRevision: Long,
+        val swapPending: Boolean,
+    )
+
+    private data class DirectionKey(
+        val source: String,
+        val target: String,
+        val pair: String,
+    )
+
+    private data class PendingPromotion(
+        val output: String,
+        val expectedSource: String,
+        val expectedTarget: String,
+    )
+
+    /**
+     * Reserve a request synchronously at the user trigger so delayed retries and
+     * availability prompts keep the original identity. Returns null when the text
+     * is empty or no longer matches the live input.
+     */
+    fun reserveTranslation(text: String): Long? {
+        if (text.isEmpty() || text != _input.value) {
+            return null
+        }
+
+        pendingPromotion = null
+        val request = newRequest()
+        // Only one request can be current, so keep just its reservation instead
+        // of growing a map on every submit in this application-scoped view model.
+        reservedTargetRequest = request
+        reservedTargetCode = observedOptions?.target?.normalizedCode
+        clearDerived()
+        return request
+    }
+
+    fun isRequestCurrent(request: Long): Boolean = isCurrent(request)
 
     fun translate(text: String) {
-        _translationScope.launch {
-            val source = _languageOptions.first()?.source
+        val request = reserveTranslation(text) ?: return
+        translate(text, request)
+    }
 
-            val files = _languageModelFiles.first()
-            val languages = _languages.first()
-
-            if (files == null || languages == null) {
-                val error = LanguageModelUnavailableException()
-                Timber.tag(TAG).w("Translation unavailable (files=$files, languages=$languages)")
-                _loadingProgress.value = LoadingProgress.Error(error)
-                translationViewModel.setTranslationError(error)
-                return@launch
-            }
-
-            clearTranslation()
-
-            if (source is AutoDetectLanguage) {
-                translationViewModel.load(files, languages)
-            }
-
-            val output = translationViewModel.translate(text, languages)
-            setTranslation(output)
+    fun translate(
+        text: String,
+        request: Long,
+    ) {
+        if (!isCurrent(request)) {
+            return
         }
+
+        viewModelScope.launch {
+            when (val prepared = prepare(text, request)) {
+                is Prepared.Ready -> executeTranslate(text, request, prepared)
+                is Prepared.Unavailable -> reportUnavailable(prepared.options, prepared.pair)
+                Prepared.Stale -> Unit
+            }
+        }
+    }
+
+    /**
+     * Submission entry point for the UI. Resolves availability for the submitted
+     * input's ordered pair and, when prompting is allowed and no model is
+     * installed, reports [SubmitResult.ModelUnavailable] instead of surfacing an
+     * error. A retry is consumed at most once per request.
+     */
+    suspend fun submitTranslation(
+        text: String,
+        request: Long,
+        allowPrompt: Boolean,
+    ): SubmitResult {
+        if (!allowPrompt && !consumeRetry(request)) {
+            return SubmitResult.DuplicateRetry
+        }
+
+        return when (val prepared = prepare(text, request)) {
+            is Prepared.Ready ->
+                if (executeTranslate(text, request, prepared)) {
+                    SubmitResult.Started
+                } else {
+                    SubmitResult.Stale
+                }
+
+            is Prepared.Unavailable -> SubmitResult.ModelUnavailable
+            Prepared.Stale -> SubmitResult.Stale
+        }
+    }
+
+    private sealed interface Prepared {
+        data class Ready(
+            val pair: LanguagePair,
+            val files: PivotPairModelFiles,
+            val direction: DirectionKey,
+            val autoDetect: Boolean,
+        ) : Prepared
+
+        data class Unavailable(
+            val options: LanguageOptionPair?,
+            val pair: LanguagePair?,
+        ) : Prepared
+
+        data object Stale : Prepared
+    }
+
+    private suspend fun prepare(
+        text: String,
+        request: Long,
+    ): Prepared {
+        if (!isCurrent(request) || text != _input.value) {
+            return Prepared.Stale
+        }
+
+        val reservedTarget =
+            reservedTargetCode.takeIf { reservedTargetRequest == request }
+        val settled =
+            selection.first { snapshot ->
+                !isCurrent(request) || (isResolved(snapshot) && !snapshot.swapPending)
+            }
+        if (!isCurrent(request)) {
+            return Prepared.Stale
+        }
+
+        if (reservedTarget != null && settled.options?.target?.normalizedCode != reservedTarget) {
+            // The target moved after the trigger; never steer this request to a
+            // different target while its auto detection is still resolving.
+            return Prepared.Stale
+        }
+
+        val direction = directionOf(settled)
+        val pair = settled.pair
+        if (direction == null || pair == null) {
+            return Prepared.Unavailable(settled.options, pair)
+        }
+
+        val files = languageViewModel.modelFilesFor(pair)
+        if (!isCurrent(request)) {
+            return Prepared.Stale
+        }
+
+        if (files == null) {
+            return Prepared.Unavailable(settled.options, pair)
+        }
+
+        return Prepared.Ready(
+            pair = pair,
+            files = files,
+            direction = direction,
+            autoDetect = settled.options?.source is AutoDetectLanguage,
+        )
+    }
+
+    private suspend fun executeTranslate(
+        text: String,
+        request: Long,
+        prepared: Prepared.Ready,
+    ): Boolean {
+        if (!isCurrent(request)) {
+            return false
+        }
+
+        if (prepared.autoDetect) {
+            withContext(workerDispatcher) {
+                translationViewModel.load(prepared.files, prepared.pair)
+            }
+
+            if (!isCurrent(request)) {
+                return false
+            }
+        }
+
+        val output =
+            withContext(workerDispatcher) {
+                translationViewModel.translate(text, prepared.pair)
+            }
+
+        if (!isCurrent(request)) {
+            return false
+        }
+
+        setTranslation(request, output, prepared.direction)
+
+        // The transliteration inside setTranslation may suspend; recheck so a
+        // stale submission never reports Started (which would expand the legacy
+        // sheet or fire the UI callback for obsolete work).
+        return isCurrent(request) && text == _input.value
+    }
+
+    private fun consumeRetry(request: Long): Boolean {
+        if (!isCurrent(request) || retriedRequest == request) {
+            return false
+        }
+
+        retriedRequest = request
+        return true
     }
 
     private fun transliterateInput(text: String) {
+        if (text.isEmpty()) {
+            _inputTransliteration.value = ""
+            return
+        }
+
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return
         }
 
-        _transliterationScope.launch {
-            _inputTransliteration.value = _inputTransliterator?.transliterate(text) ?: ""
+        val transliterator = _inputTransliterator ?: return
+        val request = requestSequence
+
+        viewModelScope.launch {
+            val transliteration =
+                withContext(workerDispatcher) {
+                    transliterator.transliterate(text)
+                }
+
+            if (isCurrent(request)) {
+                _inputTransliteration.value = transliteration
+            }
         }
     }
 
-    private fun transliterateTranslation(text: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+    private suspend fun setTranslation(
+        request: Long,
+        text: String,
+        direction: DirectionKey,
+    ) {
+        if (!isCurrent(request)) {
             return
         }
 
-        _transliterationScope.launch {
-            _translatedTransliteration.value = _translationTransliterator?.transliterate(text) ?: ""
+        _translated.value = text
+        _translatedTransliteration.value = ""
+        publishedDirection = direction
+        _resultRevision.value += 1
+
+        val targetCode = direction.target
+        val transliterator =
+            _translationTransliterator
+                ?.takeIf { _transliteratorTargetCode == targetCode }
+                ?: return
+
+        val transliteration =
+            withContext(workerDispatcher) {
+                transliterator.transliterate(text)
+            }
+
+        if (isCurrent(request) && _transliteratorTargetCode == targetCode) {
+            _translatedTransliteration.value = transliteration
         }
     }
 
@@ -109,44 +370,41 @@ class TextTranslationViewModel(
      * Set the input.
      */
     fun setInput(text: String) {
-        _input.value = text
+        if (text != _input.value) {
+            pendingPromotion = null
+            _input.value = text
+            val revision = incrementInputRevision()
+            newRequest()
+            clearDerived()
+            _inputTransliteration.value = ""
+            transliterateInput(text)
+            languageViewModel.setAutoDetectInput(text, revision)
+            return
+        }
 
-        languageViewModel.setAutoDetectInput(text)
-        transliterateInput(text)
+        languageViewModel.setAutoDetectInput(text, _inputRevision.value)
     }
 
     /**
      * Clear the input.
      */
     fun clearInput() {
+        pendingPromotion = null
         _input.value = ""
+        val revision = incrementInputRevision()
+        newRequest()
+        clearDerived()
         _inputTransliteration.value = ""
-    }
-
-    /**
-     * Set the translation.
-     */
-    fun setIntermediate(text: String) {
-        _intermediate.value = text
-    }
-
-    /**
-     * Set the translation.
-     */
-    fun setTranslation(text: String) {
-        _translated.value = text
-
-        transliterateTranslation(text)
+        languageViewModel.setAutoDetectInput("", revision)
     }
 
     /**
      * Clear the translation.
      */
     fun clearTranslation() {
-        _intermediate.value = ""
-
-        _translated.value = ""
-        _translatedTransliteration.value = ""
+        pendingPromotion = null
+        newRequest()
+        clearDerived()
     }
 
     /**
@@ -157,35 +415,106 @@ class TextTranslationViewModel(
     }
 
     /**
-     * Load the transliterator.
+     * Snapshot the current result before a legacy language swap and clear the
+     * stale output. Promotion happens only after a successful swap and an
+     * observed exact reversal.
      */
-    fun load(languages: LanguagePair) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+    fun beginLanguageSwap(promote: Boolean = true): Long {
+        val direction = publishedDirection
+        val output = _translated.value
+        val live = observedDirection ?: publishedDirection
+
+        if (_swapPending.value) {
+            // A second tap before the first swap is observed must not reuse the
+            // same baseline. Each extra tap flips the expected settlement while
+            // any pre-swap output can no longer be promoted, so a conflated flow
+            // (only the final direction observed) still resolves instead of
+            // leaving _swapPending stuck forever.
+            pendingPromotion = null
+            swapExpectedReverse =
+                swapExpectedReverse?.let {
+                    DirectionKey(
+                        source = it.target,
+                        target = it.source,
+                        pair = "",
+                    )
+                }
+        } else {
+            pendingPromotion =
+                if (promote && direction != null && output.isNotEmpty()) {
+                    PendingPromotion(
+                        output = output,
+                        expectedSource = direction.target,
+                        expectedTarget = direction.source,
+                    )
+                } else {
+                    null
+                }
+            swapBaseline = live
+            swapExpectedReverse =
+                live?.let {
+                    DirectionKey(
+                        source = it.target,
+                        target = it.source,
+                        pair = "",
+                    )
+                }
+        }
+        pendingSwapCompleted = false
+        pendingSwapObserved = false
+        activeSwapId += 1
+        newRequest()
+        clearDerived()
+        _inputTransliteration.value = ""
+        _swapPending.value = true
+        return activeSwapId
+    }
+
+    /**
+     * Report the result of a legacy language swap, scoped to the identity
+     * returned by [beginLanguageSwap]. Promotion requires both this success and
+     * an observed exact reversal, in either order.
+     */
+    fun completeLanguageSwap(
+        swapId: Long,
+        success: Boolean,
+    ) {
+        if (swapId != activeSwapId) {
             return
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            _loadingProgress.value = LoadingProgress.InProgress
-
-            try {
-                _translationTransliterator =
-                    TransliterationAdapter(locale = languages.target.locale)
-
-                _loadingProgress.value = LoadingProgress.Completed
-            } catch (e: Exception) {
-                e.printStackTrace()
-                _loadingProgress.value = LoadingProgress.Error(e)
-            }
+        if (!success) {
+            discardPromotion()
+            swapBaseline = null
+            swapExpectedReverse = null
+            _swapPending.value = false
+            return
         }
+
+        pendingSwapCompleted = true
+        // A superseded extra tap can flip the expected direction back to the
+        // current selection, and a conflated flow then emits nothing because
+        // neither swapPending nor the pair changed. Re-evaluate settlement
+        // explicitly against the latest coherent selection while still pending
+        // so the swap never stays unresolved and blocks later submissions.
+        if (_swapPending.value) {
+            latestSelection?.let { resolvePendingSwap(it) }
+        }
+        promoteIfReady()
     }
 
     /**
      * Copy the translated text.
      */
     fun copyTranslatedText(context: Context) {
+        val text = _translated.value
+        if (text.isEmpty()) {
+            return
+        }
+
         viewModelScope.launch {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clip = ClipData.newPlainText("Translated text", translated.first())
+            val clip = ClipData.newPlainText("Translated text", text)
             clipboard.setPrimaryClip(clip)
         }
     }
@@ -194,11 +523,16 @@ class TextTranslationViewModel(
      * Share the translated text.
      */
     fun shareTranslatedText(context: Context) {
+        val text = _translated.value
+        if (text.isEmpty()) {
+            return
+        }
+
         viewModelScope.launch {
             val shareIntent =
                 Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, translated.first())
+                    putExtra(Intent.EXTRA_TEXT, text)
                 }
 
             val chooser = Intent.createChooser(shareIntent, "Share this translation")
@@ -207,25 +541,313 @@ class TextTranslationViewModel(
     }
 
     /**
-     * Reload the transliterator.
+     * Load the transliterator for the current target language. Only the latest
+     * requested direction may install its adapter.
      */
-    fun reload() {
+    fun load(languages: LanguagePair) {
+        val targetCode = languages.target.normalizedCode
+        val revision = ++transliteratorRevision
+
+        // Retire the previous adapter immediately: a translation published in the
+        // new direction must never transliterate with the old target while the new
+        // adapter is still being constructed.
+        _translationTransliterator = null
+        _transliteratorTargetCode = targetCode
+
         viewModelScope.launch {
-            _languages.collect {
-                if (it != null) {
-                    load(it)
+            _loadingProgress.value = LoadingProgress.InProgress
+
+            try {
+                val transliterator =
+                    withContext(workerDispatcher) {
+                        transliteratorFactory.create(languages.target.locale)
+                    }
+
+                if (revision != transliteratorRevision) {
+                    return@launch
                 }
+
+                if (transliterator == null) {
+                    _loadingProgress.value = LoadingProgress.Completed
+                    return@launch
+                }
+
+                _translationTransliterator = transliterator
+                _transliteratorTargetCode = targetCode
+                _loadingProgress.value = LoadingProgress.Completed
+            } catch (e: Exception) {
+                if (revision != transliteratorRevision) {
+                    return@launch
+                }
+
+                // Never reuse a retired adapter for a different target after a
+                // failed load.
+                _translationTransliterator = null
+                Timber.tag(TAG).e(e)
+                _loadingProgress.value = LoadingProgress.Error(e)
             }
         }
     }
 
+    private fun observeLanguages() {
+        viewModelScope.launch {
+            selection.distinctUntilChanged().collect { snapshot ->
+                latestSelection = snapshot
+                val pair = snapshot.pair
+                if (pair != null && pair.target.normalizedCode != loadedTargetCode) {
+                    loadedTargetCode = pair.target.normalizedCode
+                    load(pair)
+                }
+
+                observedOptions = snapshot.options
+
+                if (isDetectionPending(snapshot)) {
+                    // The current input is waiting for its own auto detection.
+                    // The edit already invalidated the old result, so mark the
+                    // direction unsettled without clearing again.
+                    observedDirection = null
+                    return@collect
+                }
+
+                if (snapshot.swapPending) {
+                    resolvePendingSwap(snapshot)
+                    return@collect
+                }
+
+                resolveDirection(snapshot)
+            }
+        }
+    }
+
+    /**
+     * A legacy swap is unresolved; never publish, clear, or promote against the
+     * stale direction. Release only when the exact reverse appears, another
+     * coherent direction supersedes it, or the swap fails (handled by
+     * [completeLanguageSwap]).
+     */
+    private fun resolvePendingSwap(snapshot: Selection) {
+        val swapDirection = coherenceOf(snapshot) ?: return
+        val expected = swapExpectedReverse
+        val baseline = swapBaseline
+
+        val resolved =
+            when {
+                expected != null && swapDirection.matches(expected) -> {
+                    pendingSwapObserved = true
+                    true
+                }
+
+                expected != null && baseline != null && swapDirection != baseline -> {
+                    discardPromotion()
+                    true
+                }
+
+                expected == null -> {
+                    discardPromotion()
+                    true
+                }
+
+                else -> false
+            }
+
+        if (resolved) {
+            swapBaseline = null
+            swapExpectedReverse = null
+            _swapPending.value = false
+        }
+    }
+
+    private fun resolveDirection(snapshot: Selection) {
+        val direction = coherenceOf(snapshot)
+
+        when {
+            direction == null -> {
+                if (hasObservedDirection && observedDirection != null) {
+                    observedDirection = null
+                    invalidateDirection()
+                }
+            }
+
+            !hasObservedDirection -> {
+                hasObservedDirection = true
+                observedDirection = direction
+                handlePromotion(direction)
+            }
+
+            // A selection transition has settled; allow a request made after
+            // that change to proceed with the new direction.
+            observedDirection == null -> {
+                observedDirection = direction
+                handlePromotion(direction)
+            }
+
+            direction == observedDirection -> handlePromotion(direction)
+
+            else -> {
+                observedDirection = direction
+                invalidateDirection()
+                handlePromotion(direction)
+            }
+        }
+    }
+
+    private fun isDetectionPending(snapshot: Selection): Boolean {
+        val source = snapshot.options?.source
+        return source is AutoDetectLanguage && snapshot.detection.revision != snapshot.inputRevision
+    }
+
+    private fun isResolved(snapshot: Selection): Boolean {
+        if (snapshot.options == null) {
+            return true
+        }
+
+        if (isDetectionPending(snapshot)) {
+            return false
+        }
+
+        if (snapshot.pair == null) {
+            return true
+        }
+
+        return coherenceOf(snapshot) != null
+    }
+
+    private fun directionOf(snapshot: Selection): DirectionKey? {
+        if (isDetectionPending(snapshot)) {
+            return null
+        }
+
+        return coherenceOf(snapshot)
+    }
+
+    private fun coherenceOf(snapshot: Selection): DirectionKey? {
+        val options = snapshot.options ?: return null
+        val pair = snapshot.pair ?: return null
+
+        if (options.target.normalizedCode != pair.target.normalizedCode) {
+            return null
+        }
+
+        val source = options.source
+        val sourceMatches =
+            when (source) {
+                is AutoDetectLanguage ->
+                    pair.source.normalizedCode == snapshot.detection.language?.normalizedCode
+                is Language -> source.normalizedCode == pair.source.normalizedCode
+                else -> false
+            }
+
+        if (!sourceMatches) {
+            return null
+        }
+
+        // Use registry-normalized codes to match the transliterator adapter, so
+        // script/region variants (zh_hant vs zh) keep distinct identities.
+        return DirectionKey(
+            source = pair.source.normalizedCode,
+            target = pair.target.normalizedCode,
+            pair = pair.id,
+        )
+    }
+
+    private fun handlePromotion(direction: DirectionKey) {
+        val pending = pendingPromotion ?: return
+
+        if (direction.matches(pending)) {
+            pendingSwapObserved = true
+            promoteIfReady()
+            return
+        }
+
+        discardPromotion()
+    }
+
+    private fun promoteIfReady() {
+        val pending = pendingPromotion ?: return
+        if (!pendingSwapCompleted || !pendingSwapObserved) {
+            return
+        }
+
+        discardPromotion()
+        _input.value = pending.output
+        _inputTransliteration.value = ""
+        val revision = incrementInputRevision()
+        newRequest()
+        clearDerived()
+        languageViewModel.setAutoDetectInput(pending.output, revision)
+        transliterateInput(pending.output)
+    }
+
+    private fun DirectionKey.matches(pending: PendingPromotion): Boolean =
+        source == pending.expectedSource && target == pending.expectedTarget
+
+    private fun DirectionKey.matches(other: DirectionKey): Boolean =
+        source == other.source && target == other.target
+
+    private fun invalidateDirection() {
+        newRequest()
+        clearDerived()
+        _inputTransliteration.value = ""
+    }
+
+    private fun discardPromotion() {
+        pendingPromotion = null
+        pendingSwapCompleted = false
+        pendingSwapObserved = false
+    }
+
+    private fun newRequest(): Long {
+        requestSequence += 1
+        return requestSequence
+    }
+
+    private fun incrementInputRevision(): Long {
+        _inputRevision.value += 1
+        return _inputRevision.value
+    }
+
+    private fun isCurrent(request: Long): Boolean = request == requestSequence
+
+    private fun clearDerived() {
+        _intermediate.value = ""
+        _translated.value = ""
+        _translatedTransliteration.value = ""
+        publishedDirection = null
+        _resultRevision.value += 1
+    }
+
+    private fun reportUnavailable(
+        options: LanguageOptionPair?,
+        pair: LanguagePair?,
+    ) {
+        val error = LanguageModelUnavailableException()
+        Timber.tag(TAG).w("Translation unavailable (options=$options, pair=$pair)")
+        _loadingProgress.value = LoadingProgress.Error(error)
+        translationViewModel.setTranslationError(error)
+    }
+
     init {
-        reload()
+        observeLanguages()
     }
 
     companion object {
         private val TAG = TextTranslationViewModel::class.java.simpleName
     }
+}
+
+/**
+ * Outcome of [TextTranslationViewModel.submitTranslation]. The UI only prompts
+ * for a download on [ModelUnavailable] when it is the first (prompting) attempt;
+ * retries are consumed at most once per request.
+ */
+sealed interface SubmitResult {
+    data object Started : SubmitResult
+
+    data object Stale : SubmitResult
+
+    data object ModelUnavailable : SubmitResult
+
+    data object DuplicateRetry : SubmitResult
 }
 
 /**
