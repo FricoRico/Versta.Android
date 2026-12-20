@@ -206,8 +206,7 @@ class LanguageViewModel(
      * Resolves model availability for the exact ordered [pair] the caller is
      * about to translate, not for an untagged best-effort selection.
      */
-    override suspend fun modelFilesFor(pair: LanguagePair): PivotPairModelFiles? =
-        languageRepository.getLanguageModel(pair, pivotTranslationEnabled.first())
+    override suspend fun modelFilesFor(pair: LanguagePair): PivotPairModelFiles? = languageRepository.getLanguageModel(pair, pivotTranslationEnabled.first())
 
     /**
      * Sets the source language.

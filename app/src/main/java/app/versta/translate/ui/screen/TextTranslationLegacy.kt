@@ -168,8 +168,7 @@ fun TextTranslationLegacy(
         val request = textTranslationViewModel.reserveTranslation(input) ?: return
 
         sheetScope.launch {
-            submitTextTranslation(
-                textTranslationViewModel = textTranslationViewModel,
+            textTranslationViewModel.submitTextTranslation(
                 languageViewModel = languageViewModel,
                 scope = sheetScope,
                 text = input,

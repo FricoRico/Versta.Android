@@ -1,5 +1,8 @@
 package app.versta.translate.core.model
 
+import app.versta.translate.adapter.outbound.DefaultTransliteratorFactory
+import app.versta.translate.adapter.outbound.Transliteration
+import app.versta.translate.adapter.outbound.TransliteratorFactory
 import app.versta.translate.core.entity.AutoDetectLanguage
 import app.versta.translate.core.entity.Language
 import app.versta.translate.core.entity.LanguageModel
@@ -9,9 +12,6 @@ import app.versta.translate.core.entity.LanguageOption
 import app.versta.translate.core.entity.LanguageOptionPair
 import app.versta.translate.core.entity.LanguagePair
 import app.versta.translate.core.entity.PivotPairModelFiles
-import app.versta.translate.adapter.outbound.DefaultTransliteratorFactory
-import app.versta.translate.adapter.outbound.Transliteration
-import app.versta.translate.adapter.outbound.TransliteratorFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,8 +57,8 @@ private fun defaultModelFiles(): PivotPairModelFiles =
     )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class TextTranslationViewModelTest {
-    private class FakeTranslationLanguageProvider(
+abstract class TranslationTestFixture {
+    protected class FakeTranslationLanguageProvider(
         modelFiles: PivotPairModelFiles? = defaultModelFiles(),
         pair: LanguagePair? =
             LanguagePair(
@@ -144,9 +144,20 @@ class TextTranslationViewModelTest {
                     )
                 }
         }
+
+        fun emitAutoDetection(
+            revision: Long,
+            language: String?,
+        ) {
+            autoDetection.value =
+                AutoDetection(
+                    revision = revision,
+                    language = language?.let { Language.fromIsoCode(it) },
+                )
+        }
     }
 
-    private class GatedTranslationRunner(
+    protected class GatedTranslationRunner(
         private val outputs: List<String>,
     ) : TranslationRunner {
         val translateCalls = mutableListOf<String>()
@@ -190,7 +201,7 @@ class TextTranslationViewModelTest {
         }
     }
 
-    private class GatedTransliteratorFactory(
+    protected class GatedTransliteratorFactory(
         private val gatedLanguages: Set<String> = emptySet(),
         private val build: (Locale) -> Transliteration?,
     ) : TransliteratorFactory {
@@ -214,7 +225,7 @@ class TextTranslationViewModelTest {
         }
     }
 
-    private class GatedTransliteration(
+    protected class GatedTransliteration(
         private val transform: (String) -> String = { it },
     ) : Transliteration {
         private val gates = mutableListOf<CompletableDeferred<Unit>>()
@@ -236,7 +247,7 @@ class TextTranslationViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun TestScope.newViewModel(
+    protected fun TestScope.newViewModel(
         provider: TranslationLanguageProvider,
         runner: TranslationRunner,
         transliteratorFactory: TransliteratorFactory = DefaultTransliteratorFactory,
@@ -256,7 +267,7 @@ class TextTranslationViewModelTest {
         return viewModel
     }
 
-    private fun TestScope.translateAndRelease(
+    protected fun TestScope.translateAndRelease(
         viewModel: TextTranslationViewModel,
         runner: GatedTranslationRunner,
         text: String,
@@ -268,7 +279,10 @@ class TextTranslationViewModelTest {
         runner.release()
         runCurrent()
     }
+}
 
+@OptIn(ExperimentalCoroutinesApi::class)
+class TextTranslationViewModelTest : TranslationTestFixture() {
     @Test
     fun `editing input clears the current result and rejects the late translation`() =
         runTest {
@@ -553,7 +567,10 @@ class TextTranslationViewModelTest {
 
             assertEquals("Hello", viewModel.input.value)
         }
+}
 
+@OptIn(ExperimentalCoroutinesApi::class)
+class TextTranslationSettlementTest : TranslationTestFixture() {
     @Test
     fun `delayed retry after ABA edits cannot supersede a newer submit`() =
         runTest {
@@ -643,7 +660,8 @@ class TextTranslationViewModelTest {
 
             assertEquals("B translation", viewModel.translated.value)
             assertEquals(listOf("B"), runner.translateCalls)
-            assertEquals("de", runner.translatePairs.single().source.isoCode)
+            val translatedPair = runner.translatePairs.single()
+            assertEquals("de", translatedPair.source.isoCode)
         }
 
     @Test
@@ -677,7 +695,7 @@ class TextTranslationViewModelTest {
         }
 
     @Test
-    fun `duplicate retry delivery is inert`() =
+    fun `duplicate retry prompts once and surfaces the final error`() {
         runTest {
             val provider = FakeTranslationLanguageProvider(modelFiles = null)
             val runner = GatedTranslationRunner(emptyList())
@@ -696,11 +714,16 @@ class TextTranslationViewModelTest {
                 SubmitResult.ModelUnavailable,
                 viewModel.submitTranslation("Hello", request, allowPrompt = false),
             )
+            assertEquals(1, runner.errors.size)
+            assertTrue(runner.errors.single() is LanguageModelUnavailableException)
+
             assertEquals(
                 SubmitResult.DuplicateRetry,
                 viewModel.submitTranslation("Hello", request, allowPrompt = false),
             )
+            assertEquals(1, runner.errors.size)
         }
+    }
 
     @Test
     fun `legacy swap blocks the old direction through a double swap`() =
@@ -786,7 +809,7 @@ class TextTranslationViewModelTest {
             val factory =
                 GatedTransliteratorFactory { locale ->
                     if (locale.language == "fr") {
-                        throw IllegalStateException("no adapter")
+                        error("no adapter")
                     }
                     Transliteration { text -> "JA:$text" }
                 }
@@ -838,16 +861,271 @@ class TextTranslationViewModelTest {
         runCurrent()
 
         assertEquals("fresh result", viewModel.translated.value)
-        assertEquals("ja", runner.translatePairs.last().target.normalizedCode)
+        val lastPair = runner.translatePairs.last()
+        assertEquals("ja", lastPair.target.normalizedCode)
     }
 
     @Test
-    fun `double swap before observation does not stall or promote stale output`() =
+    fun `double swap before observation does not stall or promote stale output`() {
         runTest { runDoubleSwapBeforeObservation(interposeRunCurrent = false) }
+    }
 
     @Test
-    fun `double swap collected between taps does not stall or promote stale output`() =
+    fun `double swap collected between taps does not stall or promote stale output`() {
         runTest { runDoubleSwapBeforeObservation(interposeRunCurrent = true) }
+    }
+
+    private fun TestScope.runDoubleTapSubmitBeforeCompletion(interposeRunCurrent: Boolean) {
+        val provider = FakeTranslationLanguageProvider()
+        val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+        val viewModel = newViewModel(provider, runner)
+
+        translateAndRelease(viewModel, runner, "Hello")
+        val published = runner.translateCalls.size
+
+        val firstSwap = viewModel.beginLanguageSwap()
+        if (interposeRunCurrent) {
+            runCurrent()
+        }
+        val secondSwap = viewModel.beginLanguageSwap()
+        runCurrent()
+
+        // Submit before either write completes: nothing may infer while the
+        // swap outcome is still unknown.
+        viewModel.translate("Hello")
+        runCurrent()
+        assertEquals(published, runner.translateCalls.size)
+
+        // A superseded first callback is ignored; only the latest settles.
+        viewModel.completeLanguageSwap(firstSwap, true)
+        runCurrent()
+        assertEquals(published, runner.translateCalls.size)
+
+        viewModel.completeLanguageSwap(secondSwap, true)
+        runCurrent()
+        assertEquals(published + 1, runner.translateCalls.size)
+
+        runner.release()
+        runCurrent()
+
+        assertEquals("fresh result", viewModel.translated.value)
+        val translatedPair = runner.translatePairs.last()
+        assertEquals("ja", translatedPair.target.normalizedCode)
+        assertEquals("Hello", viewModel.input.value)
+    }
+
+    @Test
+    fun `double tap submit before completion waits for settlement`() {
+        runTest { runDoubleTapSubmitBeforeCompletion(interposeRunCurrent = false) }
+    }
+
+    @Test
+    fun `double tap collected between taps waits for settlement`() {
+        runTest { runDoubleTapSubmitBeforeCompletion(interposeRunCurrent = true) }
+    }
+
+    @Test
+    fun `double tap failure settles without a stale inference`() {
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val published = runner.translateCalls.size
+
+            viewModel.beginLanguageSwap()
+            runCurrent()
+            val pendingSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.translate("Hello")
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            // The latest operation fails: the submit still must not have
+            // inferred while the outcome was unknown, and nothing is promoted.
+            viewModel.completeLanguageSwap(pendingSwap, false)
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+
+            runner.release()
+            runCurrent()
+
+            assertEquals("fresh result", viewModel.translated.value)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("ja", translatedPair.target.normalizedCode)
+            assertEquals("Hello", viewModel.input.value)
+        }
+    }
+
+    @Test
+    fun `delayed intermediate reverse does not release the swap early`() {
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val published = runner.translateCalls.size
+
+            viewModel.beginLanguageSwap()
+            runCurrent()
+            val pendingSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.translate("Hello")
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            // The first swap's reverse arrives late, after the second tap
+            // flipped the expected direction back to the baseline.
+            provider.setDirection("ja", "en")
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            // Completing the latest operation while only the stale intermediate
+            // reverse is visible must not release the swap.
+            viewModel.completeLanguageSwap(pendingSwap, true)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals("", viewModel.translated.value)
+
+            // The real final direction settles the swap and allows one inference.
+            provider.setDirection("en", "ja")
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+
+            runner.release()
+            runCurrent()
+
+            assertEquals("fresh result", viewModel.translated.value)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("ja", translatedPair.target.normalizedCode)
+            assertEquals("Hello", viewModel.input.value)
+        }
+    }
+
+    @Test
+    fun `a completed swap settles on a third direction without stale promotion`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            assertEquals("こんにちは", viewModel.translated.value)
+
+            val swapId = viewModel.beginLanguageSwap()
+            runCurrent()
+            viewModel.completeLanguageSwap(swapId, true)
+            // The reverse and then a direct fr choice arrive conflated, so only
+            // ja→fr reaches the collector. The direct choice must supersede the
+            // completed swap without inferring for the stale direction.
+            provider.setDirection("ja", "en")
+            provider.setDirection("ja", "fr")
+            runCurrent()
+
+            assertEquals("", viewModel.translated.value)
+            assertEquals("Hello", viewModel.input.value)
+            assertEquals(listOf("Hello"), runner.translateCalls)
+
+            viewModel.setInput("new")
+            runCurrent()
+            viewModel.translate("new")
+            runCurrent()
+            assertEquals(listOf("Hello", "new"), runner.translateCalls)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("fr", translatedPair.target.normalizedCode)
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+        }
+
+    @Test
+    fun `swap completion settles when the reverse was observed with no expectation`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+
+            provider.setOptions("en", "fr")
+            runCurrent()
+            assertEquals("", viewModel.translated.value)
+
+            // No live direction means no expected reverse; the observed
+            // direction alone must settle the swap once the latest completion
+            // arrives, even though promotion was not requested.
+            val swapId = viewModel.beginLanguageSwap(promote = false)
+            runCurrent()
+            provider.setDirection("fr", "en")
+            runCurrent()
+            viewModel.completeLanguageSwap(swapId, true)
+            runCurrent()
+
+            assertEquals("", viewModel.translated.value)
+            assertEquals("Hello", viewModel.input.value)
+
+            viewModel.setInput("new")
+            runCurrent()
+            viewModel.translate("new")
+            runCurrent()
+            assertEquals(listOf("Hello", "new"), runner.translateCalls)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("en", translatedPair.target.normalizedCode)
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+        }
+
+    @Test
+    fun `auto detection split from the matching pair waits instead of prompting`() {
+        runTest {
+            val provider =
+                FakeTranslationLanguageProvider(
+                    pair = null,
+                    options =
+                        LanguageOptionPair(
+                            source = AutoDetectLanguage(),
+                            target = Language.fromIsoCode("ja"),
+                        ),
+                )
+            val runner = GatedTranslationRunner(listOf("translated"))
+            val viewModel = newViewModel(provider, runner)
+
+            viewModel.setInput("Hello")
+            runCurrent()
+            val request = viewModel.reserveTranslation("Hello")!!
+            val submission = async { viewModel.submitTranslation("Hello", request, allowPrompt = true) }
+            runCurrent()
+
+            // Detection for the current revision arrives before the pair flow.
+            provider.emitAutoDetection(revision = provider.lastAutoDetectRevision, language = "de")
+            runCurrent()
+
+            assertTrue(runner.errors.isEmpty())
+            assertEquals(false, submission.isCompleted)
+
+            // The matching pair catches up; exactly one translation runs and no
+            // prompt or unavailable error is emitted.
+            provider.setPair("de", "ja")
+            runCurrent()
+            runner.release()
+            runCurrent()
+
+            assertEquals(SubmitResult.Started, submission.await())
+            assertEquals(listOf("Hello"), runner.translateCalls)
+            assertEquals("translated", viewModel.translated.value)
+            assertTrue(runner.errors.isEmpty())
+            val translatedPair = runner.translatePairs.single()
+            assertEquals("de", translatedPair.source.normalizedCode)
+            assertEquals("ja", translatedPair.target.normalizedCode)
+        }
+    }
 
     @Test
     fun `stale sheet expansion is not started when input changes during transliteration`() =

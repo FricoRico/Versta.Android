@@ -90,8 +90,8 @@ class TextTranslationViewModel(
     private var pendingPromotion: PendingPromotion? = null
     private var pendingSwapCompleted = false
     private var pendingSwapObserved = false
-    private var swapBaseline: DirectionKey? = null
     private var swapExpectedReverse: DirectionKey? = null
+    private var swapBaseline: DirectionKey? = null
     private var latestSelection: Selection? = null
 
     private var reservedTargetRequest: Long = -1L
@@ -110,20 +110,6 @@ class TextTranslationViewModel(
         ) { options, pair, detection, inputRevision, swapPending ->
             Selection(options, pair, detection, inputRevision, swapPending)
         }
-
-    private data class Selection(
-        val options: LanguageOptionPair?,
-        val pair: LanguagePair?,
-        val detection: AutoDetection,
-        val inputRevision: Long,
-        val swapPending: Boolean,
-    )
-
-    private data class DirectionKey(
-        val source: String,
-        val target: String,
-        val pair: String,
-    )
 
     private data class PendingPromotion(
         val output: String,
@@ -191,15 +177,26 @@ class TextTranslationViewModel(
         }
 
         return when (val prepared = prepare(text, request)) {
-            is Prepared.Ready ->
+            is Prepared.Ready -> {
                 if (executeTranslate(text, request, prepared)) {
                     SubmitResult.Started
                 } else {
                     SubmitResult.Stale
                 }
+            }
 
-            is Prepared.Unavailable -> SubmitResult.ModelUnavailable
-            Prepared.Stale -> SubmitResult.Stale
+            is Prepared.Unavailable -> {
+                if (!allowPrompt) {
+                    // The single retry still could not resolve a model; surface
+                    // the recoverable error instead of failing silently.
+                    reportUnavailable(prepared.options, prepared.pair)
+                }
+                SubmitResult.ModelUnavailable
+            }
+
+            Prepared.Stale -> {
+                SubmitResult.Stale
+            }
         }
     }
 
@@ -233,16 +230,28 @@ class TextTranslationViewModel(
             selection.first { snapshot ->
                 !isCurrent(request) || (isResolved(snapshot) && !snapshot.swapPending)
             }
-        if (!isCurrent(request)) {
-            return Prepared.Stale
-        }
 
-        if (reservedTarget != null && settled.options?.target?.normalizedCode != reservedTarget) {
-            // The target moved after the trigger; never steer this request to a
-            // different target while its auto detection is still resolving.
-            return Prepared.Stale
-        }
+        return when {
+            !isCurrent(request) -> {
+                Prepared.Stale
+            }
 
+            reservedTarget != null && settled.options?.target?.normalizedCode != reservedTarget -> {
+                // The target moved after the trigger; never steer this request to a
+                // different target while its auto detection is still resolving.
+                Prepared.Stale
+            }
+
+            else -> {
+                resolvePrepared(settled, request)
+            }
+        }
+    }
+
+    private suspend fun resolvePrepared(
+        settled: Selection,
+        request: Long,
+    ): Prepared {
         val direction = directionOf(settled)
         val pair = settled.pair
         if (direction == null || pair == null) {
@@ -250,20 +259,24 @@ class TextTranslationViewModel(
         }
 
         val files = languageViewModel.modelFilesFor(pair)
-        if (!isCurrent(request)) {
-            return Prepared.Stale
-        }
+        return when {
+            !isCurrent(request) -> {
+                Prepared.Stale
+            }
 
-        if (files == null) {
-            return Prepared.Unavailable(settled.options, pair)
-        }
+            files == null -> {
+                Prepared.Unavailable(settled.options, pair)
+            }
 
-        return Prepared.Ready(
-            pair = pair,
-            files = files,
-            direction = direction,
-            autoDetect = settled.options?.source is AutoDetectLanguage,
-        )
+            else -> {
+                Prepared.Ready(
+                    pair = pair,
+                    files = files,
+                    direction = direction,
+                    autoDetect = settled.options?.source is AutoDetectLanguage,
+                )
+            }
+        }
     }
 
     private suspend fun executeTranslate(
@@ -279,27 +292,25 @@ class TextTranslationViewModel(
             withContext(workerDispatcher) {
                 translationViewModel.load(prepared.files, prepared.pair)
             }
-
-            if (!isCurrent(request)) {
-                return false
-            }
         }
 
-        val output =
-            withContext(workerDispatcher) {
-                translationViewModel.translate(text, prepared.pair)
+        return if (!isCurrent(request)) {
+            false
+        } else {
+            val output =
+                withContext(workerDispatcher) {
+                    translationViewModel.translate(text, prepared.pair)
+                }
+
+            if (isCurrent(request)) {
+                setTranslation(request, output, prepared.direction)
             }
 
-        if (!isCurrent(request)) {
-            return false
+            // The transliteration inside setTranslation may suspend; recheck so a
+            // stale submission never reports Started (which would expand the
+            // legacy sheet or fire the UI callback for obsolete work).
+            isCurrent(request) && text == _input.value
         }
-
-        setTranslation(request, output, prepared.direction)
-
-        // The transliteration inside setTranslation may suspend; recheck so a
-        // stale submission never reports Started (which would expand the legacy
-        // sheet or fire the UI callback for obsolete work).
-        return isCurrent(request) && text == _input.value
     }
 
     private fun consumeRetry(request: Long): Boolean {
@@ -317,11 +328,9 @@ class TextTranslationViewModel(
             return
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return
-        }
-
-        val transliterator = _inputTransliterator ?: return
+        val transliterator =
+            _inputTransliterator?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }
+                ?: return
         val request = requestSequence
 
         viewModelScope.launch {
@@ -450,7 +459,6 @@ class TextTranslationViewModel(
                 } else {
                     null
                 }
-            swapBaseline = live
             swapExpectedReverse =
                 live?.let {
                     DirectionKey(
@@ -459,6 +467,7 @@ class TextTranslationViewModel(
                         pair = "",
                     )
                 }
+            swapBaseline = live
         }
         pendingSwapCompleted = false
         pendingSwapObserved = false
@@ -484,9 +493,11 @@ class TextTranslationViewModel(
         }
 
         if (!success) {
-            discardPromotion()
-            swapBaseline = null
+            pendingPromotion = null
+            pendingSwapCompleted = false
+            pendingSwapObserved = false
             swapExpectedReverse = null
+            swapBaseline = null
             _swapPending.value = false
             return
         }
@@ -628,33 +639,50 @@ class TextTranslationViewModel(
     private fun resolvePendingSwap(snapshot: Selection) {
         val swapDirection = coherenceOf(snapshot) ?: return
         val expected = swapExpectedReverse
-        val baseline = swapBaseline
-
-        val resolved =
+        val releases =
             when {
-                expected != null && swapDirection.matches(expected) -> {
-                    pendingSwapObserved = true
-                    true
-                }
-
-                expected != null && baseline != null && swapDirection != baseline -> {
-                    discardPromotion()
-                    true
-                }
-
                 expected == null -> {
-                    discardPromotion()
+                    pendingPromotion = null
+                    pendingSwapCompleted
+                }
+
+                swapDirection.matches(expected) -> {
+                    pendingSwapObserved = true
+                    pendingSwapCompleted
+                }
+
+                pendingSwapCompleted && isThirdDirection(swapDirection) -> {
+                    // A direct target choice supersedes the reverse after the
+                    // swap settled; release without promoting pre-swap output.
+                    pendingPromotion = null
                     true
                 }
 
-                else -> false
+                else -> {
+                    false
+                }
             }
 
-        if (resolved) {
-            swapBaseline = null
+        // The selection can look coherent before either write has completed (a
+        // double tap flips the expected direction back to the baseline). Only
+        // release once the latest swap operation has actually settled.
+        if (releases) {
+            observedDirection = swapDirection
+            hasObservedDirection = true
             swapExpectedReverse = null
+            swapBaseline = null
             _swapPending.value = false
         }
+    }
+
+    /**
+     * A coherent direction outside the original pair and its reverse means a
+     * direct selection replaced the swap; only then may it settle the swap.
+     */
+    private fun isThirdDirection(direction: DirectionKey): Boolean {
+        val baseline = swapBaseline ?: return false
+        val reverse = DirectionKey(source = baseline.target, target = baseline.source, pair = "")
+        return !direction.matches(baseline) && !direction.matches(reverse)
     }
 
     private fun resolveDirection(snapshot: Selection) {
@@ -681,7 +709,9 @@ class TextTranslationViewModel(
                 handlePromotion(direction)
             }
 
-            direction == observedDirection -> handlePromotion(direction)
+            direction == observedDirection -> {
+                handlePromotion(direction)
+            }
 
             else -> {
                 observedDirection = direction
@@ -689,65 +719,6 @@ class TextTranslationViewModel(
                 handlePromotion(direction)
             }
         }
-    }
-
-    private fun isDetectionPending(snapshot: Selection): Boolean {
-        val source = snapshot.options?.source
-        return source is AutoDetectLanguage && snapshot.detection.revision != snapshot.inputRevision
-    }
-
-    private fun isResolved(snapshot: Selection): Boolean {
-        if (snapshot.options == null) {
-            return true
-        }
-
-        if (isDetectionPending(snapshot)) {
-            return false
-        }
-
-        if (snapshot.pair == null) {
-            return true
-        }
-
-        return coherenceOf(snapshot) != null
-    }
-
-    private fun directionOf(snapshot: Selection): DirectionKey? {
-        if (isDetectionPending(snapshot)) {
-            return null
-        }
-
-        return coherenceOf(snapshot)
-    }
-
-    private fun coherenceOf(snapshot: Selection): DirectionKey? {
-        val options = snapshot.options ?: return null
-        val pair = snapshot.pair ?: return null
-
-        if (options.target.normalizedCode != pair.target.normalizedCode) {
-            return null
-        }
-
-        val source = options.source
-        val sourceMatches =
-            when (source) {
-                is AutoDetectLanguage ->
-                    pair.source.normalizedCode == snapshot.detection.language?.normalizedCode
-                is Language -> source.normalizedCode == pair.source.normalizedCode
-                else -> false
-            }
-
-        if (!sourceMatches) {
-            return null
-        }
-
-        // Use registry-normalized codes to match the transliterator adapter, so
-        // script/region variants (zh_hant vs zh) keep distinct identities.
-        return DirectionKey(
-            source = pair.source.normalizedCode,
-            target = pair.target.normalizedCode,
-            pair = pair.id,
-        )
     }
 
     private fun handlePromotion(direction: DirectionKey) {
@@ -778,11 +749,9 @@ class TextTranslationViewModel(
         transliterateInput(pending.output)
     }
 
-    private fun DirectionKey.matches(pending: PendingPromotion): Boolean =
-        source == pending.expectedSource && target == pending.expectedTarget
+    private fun DirectionKey.matches(pending: PendingPromotion): Boolean = source == pending.expectedSource && target == pending.expectedTarget
 
-    private fun DirectionKey.matches(other: DirectionKey): Boolean =
-        source == other.source && target == other.target
+    private fun DirectionKey.matches(other: DirectionKey): Boolean = source == other.source && target == other.target
 
     private fun invalidateDirection() {
         newRequest()
@@ -792,8 +761,6 @@ class TextTranslationViewModel(
 
     private fun discardPromotion() {
         pendingPromotion = null
-        pendingSwapCompleted = false
-        pendingSwapObserved = false
     }
 
     private fun newRequest(): Long {
@@ -859,3 +826,86 @@ class LanguageModelUnavailableException :
     Exception(
         "No language model installed for the selected language pair",
     )
+
+private data class Selection(
+    val options: LanguageOptionPair?,
+    val pair: LanguagePair?,
+    val detection: AutoDetection,
+    val inputRevision: Long,
+    val swapPending: Boolean,
+)
+
+private data class DirectionKey(
+    val source: String,
+    val target: String,
+    val pair: String,
+)
+
+private fun isDetectionPending(snapshot: Selection): Boolean {
+    val source = snapshot.options?.source
+    return source is AutoDetectLanguage && snapshot.detection.revision != snapshot.inputRevision
+}
+
+private fun isResolved(snapshot: Selection): Boolean {
+    val options = snapshot.options ?: return true
+
+    return when {
+        isDetectionPending(snapshot) -> {
+            false
+        }
+
+        snapshot.pair == null -> {
+            // Auto detection succeeded for this revision but the pair flow
+            // has not caught up yet; wait instead of reporting the model as
+            // unavailable.
+            !(options.source is AutoDetectLanguage && snapshot.detection.language != null)
+        }
+
+        else -> {
+            coherenceOf(snapshot) != null
+        }
+    }
+}
+
+private fun directionOf(snapshot: Selection): DirectionKey? {
+    if (isDetectionPending(snapshot)) {
+        return null
+    }
+
+    return coherenceOf(snapshot)
+}
+
+private fun coherenceOf(snapshot: Selection): DirectionKey? {
+    val options = snapshot.options
+    val pair = snapshot.pair
+    if (options == null || pair == null) {
+        return null
+    }
+
+    val sourceMatches =
+        when (val source = options.source) {
+            is AutoDetectLanguage -> {
+                pair.source.normalizedCode == snapshot.detection.language?.normalizedCode
+            }
+
+            is Language -> {
+                source.normalizedCode == pair.source.normalizedCode
+            }
+
+            else -> {
+                false
+            }
+        }
+
+    // Use registry-normalized codes to match the transliterator adapter, so
+    // script/region variants (zh_hant vs zh) keep distinct identities.
+    return if (options.target.normalizedCode == pair.target.normalizedCode && sourceMatches) {
+        DirectionKey(
+            source = pair.source.normalizedCode,
+            target = pair.target.normalizedCode,
+            pair = pair.id,
+        )
+    } else {
+        null
+    }
+}

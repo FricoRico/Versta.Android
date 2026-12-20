@@ -275,8 +275,7 @@ fun FloatingTextTranslationInputBar(
         val request = textTranslationViewModel.reserveTranslation(text) ?: return
 
         submitScope.launch {
-            submitTextTranslation(
-                textTranslationViewModel = textTranslationViewModel,
+            textTranslationViewModel.submitTextTranslation(
                 languageViewModel = languageViewModel,
                 scope = submitScope,
                 text = text,

@@ -131,8 +131,7 @@ fun MinimalTextTranslation(
         val request = textTranslationViewModel.reserveTranslation(input) ?: return
 
         translationScope.launch {
-            submitTextTranslation(
-                textTranslationViewModel = textTranslationViewModel,
+            textTranslationViewModel.submitTextTranslation(
                 languageViewModel = languageViewModel,
                 scope = translationScope,
                 text = input,
