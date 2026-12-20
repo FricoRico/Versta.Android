@@ -934,7 +934,7 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             translateAndRelease(viewModel, runner, "Hello")
             val published = runner.translateCalls.size
 
-            viewModel.beginLanguageSwap()
+            val firstSwap = viewModel.beginLanguageSwap()
             runCurrent()
             val pendingSwap = viewModel.beginLanguageSwap()
             runCurrent()
@@ -943,9 +943,15 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             runCurrent()
             assertEquals(published, runner.translateCalls.size)
 
-            // The latest operation fails: the submit still must not have
-            // inferred while the outcome was unknown, and nothing is promoted.
+            // The latest operation fails first: nothing may infer until the
+            // earlier write also reports, because tap parity is not evidence.
             viewModel.completeLanguageSwap(pendingSwap, false)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            // Both writes failed, so the committed net is the baseline; only now
+            // may the swap settle and one inference run.
+            viewModel.completeLanguageSwap(firstSwap, false)
             runCurrent()
             assertEquals(published + 1, runner.translateCalls.size)
 
@@ -1093,7 +1099,7 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             translateAndRelease(viewModel, runner, "Hello")
             val published = runner.translateCalls.size
 
-            viewModel.beginLanguageSwap()
+            val firstSwap = viewModel.beginLanguageSwap()
             runCurrent()
             val pendingSwap = viewModel.beginLanguageSwap()
             runCurrent()
@@ -1108,9 +1114,17 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             runCurrent()
             assertEquals(published, runner.translateCalls.size)
 
-            // Completing the latest operation while only the stale intermediate
-            // reverse is visible must not release the swap.
+            // The latest write reports while only the stale intermediate reverse
+            // is visible; the earlier write is still outstanding so nothing may
+            // settle yet.
             viewModel.completeLanguageSwap(pendingSwap, true)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals("", viewModel.translated.value)
+
+            // The earlier write also commits, but the committed net is still the
+            // baseline, which the visible reverse does not match.
+            viewModel.completeLanguageSwap(firstSwap, true)
             runCurrent()
             assertEquals(published, runner.translateCalls.size)
             assertEquals("", viewModel.translated.value)
@@ -1129,6 +1143,199 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             assertEquals("Hello", viewModel.input.value)
         }
     }
+
+    @Test
+    fun `reserved submit waits for a superseded failure before the reverse settles`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val published = runner.translateCalls.size
+
+            val firstSwap = viewModel.beginLanguageSwap()
+            val secondSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            // Reserve and submit while the swap is unresolved: no inference may
+            // run while the outcome is unknown.
+            val request = viewModel.reserveTranslation("Hello")!!
+            val submission = async { viewModel.submitTranslation("Hello", request, allowPrompt = true) }
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals(false, submission.isCompleted)
+
+            // The latest write commits first while the baseline is still visible.
+            // Tap parity would look settled here, but one write has not reported.
+            viewModel.completeLanguageSwap(secondSwap, true)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals(false, submission.isCompleted)
+            assertEquals("", viewModel.translated.value)
+
+            // The earlier write fails: only one write committed, so the net
+            // direction is the reverse, not the still-visible baseline.
+            viewModel.completeLanguageSwap(firstSwap, false)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            provider.setDirection("ja", "en")
+            runCurrent()
+
+            // The reserved request targeted the baseline, so it must go stale
+            // rather than translate the opposite direction.
+            assertEquals(SubmitResult.Stale, submission.await())
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals("", viewModel.translated.value)
+            assertEquals("Hello", viewModel.input.value)
+
+            // A fresh unchanged-text submit translates once toward the new target.
+            viewModel.translate("Hello")
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("en", translatedPair.target.normalizedCode)
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+        }
+
+    @Test
+    fun `reserved submit waits for the earlier success after the latest failure`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val published = runner.translateCalls.size
+
+            val firstSwap = viewModel.beginLanguageSwap()
+            val secondSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            val request = viewModel.reserveTranslation("Hello")!!
+            val submission = async { viewModel.submitTranslation("Hello", request, allowPrompt = true) }
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals(false, submission.isCompleted)
+
+            // The latest write fails first; the earlier write has not reported so
+            // the committed outcome is still unknown.
+            viewModel.completeLanguageSwap(secondSwap, false)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals(false, submission.isCompleted)
+
+            // The earlier write succeeds, making the committed net the reverse.
+            viewModel.completeLanguageSwap(firstSwap, true)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            provider.setDirection("ja", "en")
+            runCurrent()
+
+            assertEquals(SubmitResult.Stale, submission.await())
+            assertEquals(published, runner.translateCalls.size)
+            assertEquals("", viewModel.translated.value)
+
+            viewModel.translate("Hello")
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("en", translatedPair.target.normalizedCode)
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+        }
+
+    @Test
+    fun `delayed reverse echo after two successes preserves the settled result`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val published = runner.translateCalls.size
+
+            val firstSwap = viewModel.beginLanguageSwap()
+            val secondSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.translate("Hello")
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            // Both writes commit in order; the committed net is the baseline, so
+            // the reserved request starts toward the baseline exactly once.
+            viewModel.completeLanguageSwap(firstSwap, true)
+            runCurrent()
+            assertEquals(published, runner.translateCalls.size)
+
+            viewModel.completeLanguageSwap(secondSwap, true)
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+            val settledPair = runner.translatePairs.last()
+            assertEquals("ja", settledPair.target.normalizedCode)
+
+            // The first write's reverse arrives late, then the net baseline.
+            // The echo is not an authoritative selection and must not clear the
+            // in-flight result.
+            provider.setDirection("ja", "en")
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+
+            provider.setDirection("en", "ja")
+            runCurrent()
+            assertEquals(published + 1, runner.translateCalls.size)
+
+            runner.release()
+            runCurrent()
+
+            assertEquals("fresh result", viewModel.translated.value)
+            assertEquals("Hello", viewModel.input.value)
+            assertEquals("ja", runner.translatePairs.last().target.normalizedCode)
+        }
+
+    @Test
+    fun `fully conflated baseline after two successes preserves the settled result`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val published = runner.translateCalls.size
+
+            val firstSwap = viewModel.beginLanguageSwap()
+            val secondSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.translate("Hello")
+            runCurrent()
+
+            viewModel.completeLanguageSwap(firstSwap, true)
+            viewModel.completeLanguageSwap(secondSwap, true)
+            // The pair toggles back to the baseline without an intermediate
+            // collector turn, so only the net baseline is observed.
+            provider.setDirection("ja", "en")
+            provider.setDirection("en", "ja")
+            runCurrent()
+
+            assertEquals(published + 1, runner.translateCalls.size)
+            val settledPair = runner.translatePairs.last()
+            assertEquals("ja", settledPair.target.normalizedCode)
+
+            runner.release()
+            runCurrent()
+
+            assertEquals("fresh result", viewModel.translated.value)
+            assertEquals("Hello", viewModel.input.value)
+        }
 
     @Test
     fun `a completed swap settles on a third direction without stale promotion`() =

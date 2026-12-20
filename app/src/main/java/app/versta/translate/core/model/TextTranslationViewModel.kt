@@ -96,6 +96,7 @@ class TextTranslationViewModel(
     private var swapCommittedCount = 0
     private var swapSessionStartId = 0L
     private var latestSelection: Selection? = null
+    private var settledSelection: SettledSelection? = null
 
     private var reservedTargetRequest: Long = -1L
     private var reservedTargetCode: String? = null
@@ -629,6 +630,13 @@ class TextTranslationViewModel(
                     return@collect
                 }
 
+                if (consumeTransientSwapDirection(snapshot)) {
+                    // A just-settled multi-tap swap can emit the other toggle
+                    // direction while the last committed write propagates; the
+                    // reserved request must survive that echo.
+                    return@collect
+                }
+
                 resolveDirection(snapshot)
             }
         }
@@ -636,11 +644,11 @@ class TextTranslationViewModel(
 
     /**
      * A legacy swap is unresolved; never publish, clear, or promote against the
-     * stale direction. Settlement is derived from the writes that committed: the
-     * committed parity once every tap reports, or tap parity only while a
-     * superseded write is still outstanding. Release only on a coherent
-     * direction that matches, a third direction after the latest completion, or
-     * a missing baseline once the latest completion arrives.
+     * stale direction. Settlement is derived from the writes that actually
+     * committed once every tap reports, never from tap parity alone: the latest
+     * tap can fail while an earlier one committed. Release only on a coherent
+     * committed direction, a third direction after every write settled, or a
+     * missing baseline once every write settled.
      */
     private fun resolvePendingSwap(snapshot: Selection) {
         val swapDirection = coherenceOf(snapshot) ?: return
@@ -651,22 +659,20 @@ class TextTranslationViewModel(
             pendingSwapObserved = true
         }
 
+        // A swap is authoritative only once every tap's write has reported.
+        // Before that the pair may still be the pre-write baseline even though
+        // the latest callback has returned, so releasing would start stale work.
         val allSettled = swapSettledCount >= swapTapCount
         val expected =
             when {
-                baseline == null -> null
-
-                // Once every write has reported, the committed count is the
-                // truth. Before that, tap parity is the only bounded guess and
-                // must not release on an intermediate reverse from an earlier
-                // superseded write.
-                allSettled -> expectedCommittedSwapDirection(baseline, swapCommittedCount)
-
-                else -> expectedTapSwapDirection(baseline, swapTapCount)
+                !allSettled || baseline == null -> null
+                else -> expectedCommittedSwapDirection(baseline, swapCommittedCount)
             }
 
         val releases =
             when {
+                !allSettled -> false
+
                 baseline == null -> {
                     pendingPromotion = null
                     pendingSwapCompleted
@@ -688,17 +694,63 @@ class TextTranslationViewModel(
                 }
             }
 
-        // The selection can look coherent before either write has completed (a
-        // double tap flips the expected direction back to the baseline). Only
-        // release once the latest swap operation has actually settled.
         if (releases) {
+            val taps = swapTapCount
             observedDirection = swapDirection
             hasObservedDirection = true
+            // A multi-tap swap that settles on the committed direction can still
+            // emit the other toggle direction while the last write propagates.
+            // Remember the committed direction so that echo cannot invalidate a
+            // request reserved during the swap.
+            settledSelection =
+                if (baseline != null && taps >= 2 && expected != null && swapDirection.matches(expected)) {
+                    SettledSelection(expected, reverseOf(expected), requestSequence)
+                } else {
+                    null
+                }
             swapBaseline = null
             swapTapCount = 0
             swapSettledCount = 0
             swapCommittedCount = 0
             _swapPending.value = false
+        }
+    }
+
+    /**
+     * After a multi-tap swap settles on the committed direction, the pair flow
+     * can still deliver the other toggle direction while the last write
+     * propagates. That value is an echo, not an authoritative selection: keep
+     * the request reserved during the swap alive until the flow reaches the
+     * committed direction. A third direction is a genuine change and is handled
+     * normally.
+     */
+    private fun consumeTransientSwapDirection(snapshot: Selection): Boolean {
+        val settled = settledSelection ?: return false
+        if (requestSequence != settled.request) {
+            settledSelection = null
+            return false
+        }
+
+        val direction = coherenceOf(snapshot) ?: return false
+        return when {
+            direction.matches(settled.transient) -> {
+                settled.sawTransient = true
+                true
+            }
+
+            direction.matches(settled.authoritative) && settled.sawTransient -> {
+                settledSelection = null
+                false
+            }
+
+            !direction.matches(settled.authoritative) -> {
+                settledSelection = null
+                false
+            }
+
+            else -> {
+                false
+            }
         }
     }
 
@@ -792,6 +844,7 @@ class TextTranslationViewModel(
 
     private fun newRequest(): Long {
         requestSequence += 1
+        settledSelection = null
         return requestSequence
     }
 
@@ -868,6 +921,14 @@ private data class DirectionKey(
     val pair: String,
 )
 
+private class SettledSelection(
+    val authoritative: DirectionKey,
+    val transient: DirectionKey,
+    val request: Long,
+) {
+    var sawTransient: Boolean = false
+}
+
 private fun isDetectionPending(snapshot: Selection): Boolean {
     val source = snapshot.options?.source
     return source is AutoDetectLanguage && snapshot.detection.revision != snapshot.inputRevision
@@ -936,11 +997,6 @@ private fun coherenceOf(snapshot: Selection): DirectionKey? {
         null
     }
 }
-
-private fun expectedTapSwapDirection(
-    baseline: DirectionKey,
-    tapCount: Int,
-): DirectionKey = if (tapCount % 2 == 1) reverseOf(baseline) else baseline
 
 private fun expectedCommittedSwapDirection(
     baseline: DirectionKey,
