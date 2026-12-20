@@ -90,8 +90,11 @@ class TextTranslationViewModel(
     private var pendingPromotion: PendingPromotion? = null
     private var pendingSwapCompleted = false
     private var pendingSwapObserved = false
-    private var swapExpectedReverse: DirectionKey? = null
     private var swapBaseline: DirectionKey? = null
+    private var swapTapCount = 0
+    private var swapSettledCount = 0
+    private var swapCommittedCount = 0
+    private var swapSessionStartId = 0L
     private var latestSelection: Selection? = null
 
     private var reservedTargetRequest: Long = -1L
@@ -435,19 +438,10 @@ class TextTranslationViewModel(
 
         if (_swapPending.value) {
             // A second tap before the first swap is observed must not reuse the
-            // same baseline. Each extra tap flips the expected settlement while
-            // any pre-swap output can no longer be promoted, so a conflated flow
-            // (only the final direction observed) still resolves instead of
-            // leaving _swapPending stuck forever.
+            // same baseline, and any pre-swap output can no longer be promoted.
+            // The session keeps every tap and completion so settlement can be
+            // derived from the writes that actually committed, not tap parity.
             pendingPromotion = null
-            swapExpectedReverse =
-                swapExpectedReverse?.let {
-                    DirectionKey(
-                        source = it.target,
-                        target = it.source,
-                        pair = "",
-                    )
-                }
         } else {
             pendingPromotion =
                 if (promote && direction != null && output.isNotEmpty()) {
@@ -459,16 +453,13 @@ class TextTranslationViewModel(
                 } else {
                     null
                 }
-            swapExpectedReverse =
-                live?.let {
-                    DirectionKey(
-                        source = it.target,
-                        target = it.source,
-                        pair = "",
-                    )
-                }
             swapBaseline = live
+            swapTapCount = 0
+            swapSettledCount = 0
+            swapCommittedCount = 0
+            swapSessionStartId = activeSwapId + 1
         }
+        swapTapCount += 1
         pendingSwapCompleted = false
         pendingSwapObserved = false
         activeSwapId += 1
@@ -480,26 +471,39 @@ class TextTranslationViewModel(
     }
 
     /**
-     * Report the result of a legacy language swap, scoped to the identity
-     * returned by [beginLanguageSwap]. Promotion requires both this success and
-     * an observed exact reversal, in either order.
+     * Report the result of a legacy language swap, scoped to the session opened
+     * by [beginLanguageSwap]. Settles from the writes that committed: a
+     * superseded failure still counts, so a later success cannot be compared
+     * against tap parity that includes a write which never happened. Promotion
+     * requires both a success and an observed exact reversal, in either order.
      */
     fun completeLanguageSwap(
         swapId: Long,
         success: Boolean,
     ) {
+        if (!_swapPending.value || swapId < swapSessionStartId) {
+            return
+        }
+
+        swapSettledCount = minOf(swapSettledCount + 1, swapTapCount)
+        if (success) {
+            swapCommittedCount += 1
+        }
+
         if (swapId != activeSwapId) {
+            // A superseded callback still counts above, but only the latest
+            // operation may settle the session. When this callback completes the
+            // batch after the latest one already reported, re-evaluate against
+            // the latest coherent selection so out-of-order completions cannot
+            // leave the swap stuck.
+            if (swapSettledCount >= swapTapCount && pendingSwapCompleted) {
+                latestSelection?.let { resolvePendingSwap(it) }
+            }
             return
         }
 
         if (!success) {
             pendingPromotion = null
-            pendingSwapCompleted = false
-            pendingSwapObserved = false
-            swapExpectedReverse = null
-            swapBaseline = null
-            _swapPending.value = false
-            return
         }
 
         pendingSwapCompleted = true
@@ -632,22 +636,43 @@ class TextTranslationViewModel(
 
     /**
      * A legacy swap is unresolved; never publish, clear, or promote against the
-     * stale direction. Release only when the exact reverse appears, another
-     * coherent direction supersedes it, or the swap fails (handled by
-     * [completeLanguageSwap]).
+     * stale direction. Settlement is derived from the writes that committed: the
+     * committed parity once every tap reports, or tap parity only while a
+     * superseded write is still outstanding. Release only on a coherent
+     * direction that matches, a third direction after the latest completion, or
+     * a missing baseline once the latest completion arrives.
      */
     private fun resolvePendingSwap(snapshot: Selection) {
         val swapDirection = coherenceOf(snapshot) ?: return
-        val expected = swapExpectedReverse
+        val baseline = swapBaseline
+        if (baseline != null && swapDirection.matches(reverseOf(baseline))) {
+            // Remember the reverse even when the swap is not settled yet, so a
+            // success arriving afterwards can promote in either order.
+            pendingSwapObserved = true
+        }
+
+        val allSettled = swapSettledCount >= swapTapCount
+        val expected =
+            when {
+                baseline == null -> null
+
+                // Once every write has reported, the committed count is the
+                // truth. Before that, tap parity is the only bounded guess and
+                // must not release on an intermediate reverse from an earlier
+                // superseded write.
+                allSettled -> expectedCommittedSwapDirection(baseline, swapCommittedCount)
+
+                else -> expectedTapSwapDirection(baseline, swapTapCount)
+            }
+
         val releases =
             when {
-                expected == null -> {
+                baseline == null -> {
                     pendingPromotion = null
                     pendingSwapCompleted
                 }
 
-                swapDirection.matches(expected) -> {
-                    pendingSwapObserved = true
+                expected != null && swapDirection.matches(expected) -> {
                     pendingSwapCompleted
                 }
 
@@ -669,8 +694,10 @@ class TextTranslationViewModel(
         if (releases) {
             observedDirection = swapDirection
             hasObservedDirection = true
-            swapExpectedReverse = null
             swapBaseline = null
+            swapTapCount = 0
+            swapSettledCount = 0
+            swapCommittedCount = 0
             _swapPending.value = false
         }
     }
@@ -681,7 +708,7 @@ class TextTranslationViewModel(
      */
     private fun isThirdDirection(direction: DirectionKey): Boolean {
         val baseline = swapBaseline ?: return false
-        val reverse = DirectionKey(source = baseline.target, target = baseline.source, pair = "")
+        val reverse = reverseOf(baseline)
         return !direction.matches(baseline) && !direction.matches(reverse)
     }
 
@@ -909,3 +936,20 @@ private fun coherenceOf(snapshot: Selection): DirectionKey? {
         null
     }
 }
+
+private fun expectedTapSwapDirection(
+    baseline: DirectionKey,
+    tapCount: Int,
+): DirectionKey = if (tapCount % 2 == 1) reverseOf(baseline) else baseline
+
+private fun expectedCommittedSwapDirection(
+    baseline: DirectionKey,
+    committedCount: Int,
+): DirectionKey = if (committedCount % 2 == 1) reverseOf(baseline) else baseline
+
+private fun reverseOf(direction: DirectionKey): DirectionKey =
+    DirectionKey(
+        source = direction.target,
+        target = direction.source,
+        pair = "",
+    )

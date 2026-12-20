@@ -959,6 +959,130 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
         }
     }
 
+    private fun TestScope.runFailedFirstSwapThenSuccessfulSecond(completeBeforeObservation: Boolean) {
+        val provider = FakeTranslationLanguageProvider()
+        val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+        val viewModel = newViewModel(provider, runner)
+
+        translateAndRelease(viewModel, runner, "Hello")
+        val failedSwap = viewModel.beginLanguageSwap()
+        runCurrent()
+        val successfulSwap = viewModel.beginLanguageSwap()
+        runCurrent()
+
+        // The first operation never writes; only the second commits the reverse.
+        viewModel.completeLanguageSwap(failedSwap, false)
+        if (completeBeforeObservation) {
+            viewModel.completeLanguageSwap(successfulSwap, true)
+            runCurrent()
+            provider.setDirection("ja", "en")
+            runCurrent()
+        } else {
+            provider.setDirection("ja", "en")
+            runCurrent()
+            viewModel.completeLanguageSwap(successfulSwap, true)
+            runCurrent()
+        }
+
+        viewModel.setInput("new")
+        runCurrent()
+        viewModel.translate("new")
+        runCurrent()
+
+        assertEquals(listOf("Hello", "new"), runner.translateCalls)
+        val translatedPair = runner.translatePairs.last()
+        assertEquals("en", translatedPair.target.normalizedCode)
+
+        runner.release()
+        runCurrent()
+        assertEquals("fresh result", viewModel.translated.value)
+    }
+
+    @Test
+    fun `failed first swap does not skew a successful reverse when completion leads observation`() {
+        runTest { runFailedFirstSwapThenSuccessfulSecond(completeBeforeObservation = true) }
+    }
+
+    @Test
+    fun `failed first swap does not skew a successful reverse when observation leads completion`() {
+        runTest { runFailedFirstSwapThenSuccessfulSecond(completeBeforeObservation = false) }
+    }
+
+    @Test
+    fun `latest failure after a committed reverse settles toward the committed direction`() {
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            val committedSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+            val latestSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.completeLanguageSwap(committedSwap, true)
+            provider.setDirection("ja", "en")
+            runCurrent()
+            viewModel.completeLanguageSwap(latestSwap, false)
+            runCurrent()
+
+            viewModel.setInput("new")
+            runCurrent()
+            viewModel.translate("new")
+            runCurrent()
+
+            assertEquals(listOf("Hello", "new"), runner.translateCalls)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("en", translatedPair.target.normalizedCode)
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+        }
+    }
+
+    private fun TestScope.runOutOfOrderSwapCompletion(latestSucceeds: Boolean) {
+        val provider = FakeTranslationLanguageProvider()
+        val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+        val viewModel = newViewModel(provider, runner)
+
+        translateAndRelease(viewModel, runner, "Hello")
+        val firstSwap = viewModel.beginLanguageSwap()
+        val secondSwap = viewModel.beginLanguageSwap()
+
+        provider.setDirection("ja", "en")
+        runCurrent()
+        viewModel.completeLanguageSwap(secondSwap, latestSucceeds)
+        runCurrent()
+        viewModel.completeLanguageSwap(firstSwap, !latestSucceeds)
+        runCurrent()
+
+        // The input is unchanged, so settlement cannot lean on an edit revision
+        // to emit a fresh selection: the resolved reverse must unblock the
+        // submit by itself.
+        viewModel.translate("Hello")
+        runCurrent()
+
+        assertEquals(listOf("Hello", "Hello"), runner.translateCalls)
+        val translatedPair = runner.translatePairs.last()
+        assertEquals("en", translatedPair.target.normalizedCode)
+
+        runner.release()
+        runCurrent()
+        assertEquals("fresh result", viewModel.translated.value)
+    }
+
+    @Test
+    fun `out of order completion settles when the latest callback succeeds`() {
+        runTest { runOutOfOrderSwapCompletion(latestSucceeds = true) }
+    }
+
+    @Test
+    fun `out of order completion settles when the latest callback fails`() {
+        runTest { runOutOfOrderSwapCompletion(latestSucceeds = false) }
+    }
+
     @Test
     fun `delayed intermediate reverse does not release the swap early`() {
         runTest {

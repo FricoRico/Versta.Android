@@ -18,6 +18,8 @@ import app.versta.translate.core.entity.Language
 import app.versta.translate.core.entity.LanguageOption
 import app.versta.translate.core.entity.LanguagePair
 import app.versta.translate.core.entity.PivotPairModelFiles
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import timber.log.Timber
+import java.io.IOException
 
 enum class LanguageType {
     Source,
@@ -247,12 +251,17 @@ class LanguageViewModel(
         }
 
     /**
-     * Swaps the source and target languages.
+     * Swaps the source and target languages. [onComplete] is invoked with
+     * `true` on success and `false` on failure, on Main, from this ViewModel's
+     * retained scope. Callers must not launch settlement in a composable scope:
+     * disposal (for example a rotation) would otherwise drop the completion and
+     * leave [TextTranslationViewModel] waiting on a swap forever.
      */
-    fun swapLanguages(): Job =
-        viewModelScope.launch {
-            languagePreferenceRepository.swapLanguages()
-        }
+    fun swapLanguages(onComplete: ((Boolean) -> Unit)? = null): Job =
+        viewModelScope.launchLanguageSwap(
+            performSwap = languagePreferenceRepository::swapLanguages,
+            onComplete = onComplete,
+        )
 
     /**
      * Clears the target language.
@@ -380,3 +389,31 @@ class LanguageViewModel(
         _languageDetector.close()
     }
 }
+
+/**
+ * Runs a language swap in [this] retained scope and reports the outcome once the
+ * write settles. A caller-owned scope can be disposed while the write is in
+ * flight; this scope is what keeps the completion deliverable. Kept as a
+ * top-level function so pure JVM tests can verify that behavior without an
+ * Android [LanguageViewModel].
+ */
+internal fun CoroutineScope.launchLanguageSwap(
+    performSwap: suspend () -> Unit,
+    onComplete: ((Boolean) -> Unit)?,
+): Job =
+    launch {
+        val succeeded =
+            try {
+                performSwap()
+                true
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: IOException) {
+                Timber.tag(LANGUAGE_SWAP_TAG).e(error)
+                false
+            }
+
+        onComplete?.invoke(succeeded)
+    }
+
+private const val LANGUAGE_SWAP_TAG = "LanguageViewModel"
