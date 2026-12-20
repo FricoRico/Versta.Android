@@ -96,7 +96,7 @@ class TextTranslationViewModel(
     private var swapCommittedCount = 0
     private var swapSessionStartId = 0L
     private var latestSelection: Selection? = null
-    private var settledSelection: SettledSelection? = null
+    private val echo = SwapEcho()
 
     private var reservedTargetRequest: Long = -1L
     private var reservedTargetCode: String? = null
@@ -115,12 +115,6 @@ class TextTranslationViewModel(
             Selection(options, pair, detection, inputRevision, swapPending)
         }
 
-    private data class PendingPromotion(
-        val output: String,
-        val expectedSource: String,
-        val expectedTarget: String,
-    )
-
     /**
      * Reserve a request synchronously at the user trigger so delayed retries and
      * availability prompts keep the original identity. Returns null when the text
@@ -137,6 +131,7 @@ class TextTranslationViewModel(
         // of growing a map on every submit in this application-scoped view model.
         reservedTargetRequest = request
         reservedTargetCode = observedOptions?.target?.normalizedCode
+        echo.start(request)
         clearDerived()
         return request
     }
@@ -158,9 +153,18 @@ class TextTranslationViewModel(
 
         viewModelScope.launch {
             when (val prepared = prepare(text, request)) {
-                is Prepared.Ready -> executeTranslate(text, request, prepared)
-                is Prepared.Unavailable -> reportUnavailable(prepared.options, prepared.pair)
-                Prepared.Stale -> Unit
+                is Prepared.Ready -> {
+                    executeTranslate(text, request, prepared)
+                }
+
+                is Prepared.Unavailable -> {
+                    abandonRequest(request)
+                    reportUnavailable(prepared.options, prepared.pair)
+                }
+
+                Prepared.Stale -> {
+                    abandonRequest(request)
+                }
             }
         }
     }
@@ -193,6 +197,7 @@ class TextTranslationViewModel(
                 if (!allowPrompt) {
                     // The single retry still could not resolve a model; surface
                     // the recoverable error instead of failing silently.
+                    abandonRequest(request)
                     reportUnavailable(prepared.options, prepared.pair)
                 }
                 SubmitResult.ModelUnavailable
@@ -202,22 +207,6 @@ class TextTranslationViewModel(
                 SubmitResult.Stale
             }
         }
-    }
-
-    private sealed interface Prepared {
-        data class Ready(
-            val pair: LanguagePair,
-            val files: PivotPairModelFiles,
-            val direction: DirectionKey,
-            val autoDetect: Boolean,
-        ) : Prepared
-
-        data class Unavailable(
-            val options: LanguageOptionPair?,
-            val pair: LanguagePair?,
-        ) : Prepared
-
-        data object Stale : Prepared
     }
 
     private suspend fun prepare(
@@ -243,6 +232,7 @@ class TextTranslationViewModel(
             reservedTarget != null && settled.options?.target?.normalizedCode != reservedTarget -> {
                 // The target moved after the trigger; never steer this request to a
                 // different target while its auto detection is still resolving.
+                abandonRequest(request)
                 Prepared.Stale
             }
 
@@ -313,7 +303,12 @@ class TextTranslationViewModel(
             // The transliteration inside setTranslation may suspend; recheck so a
             // stale submission never reports Started (which would expand the
             // legacy sheet or fire the UI callback for obsolete work).
-            isCurrent(request) && text == _input.value
+            if (isCurrent(request) && text == _input.value) {
+                true
+            } else {
+                abandonRequest(request)
+                false
+            }
         }
     }
 
@@ -358,25 +353,35 @@ class TextTranslationViewModel(
             return
         }
 
+        if (echo.finish(request)) {
+            // The pair moved away from the committed direction while this
+            // request's inference was running: a real choice, not a delayed
+            // echo. Adopt it instead of publishing a stale direction.
+            latestSelection?.let { resolveDirection(it) }
+            if (isCurrent(request)) {
+                invalidateDirection()
+            }
+            return
+        }
+
         _translated.value = text
         _translatedTransliteration.value = ""
         publishedDirection = direction
         _resultRevision.value += 1
 
         val targetCode = direction.target
-        val transliterator =
-            _translationTransliterator
-                ?.takeIf { _transliteratorTargetCode == targetCode }
-                ?: return
+        _translationTransliterator
+            ?.takeIf { _transliteratorTargetCode == targetCode }
+            ?.let { transliterator ->
+                val transliteration =
+                    withContext(workerDispatcher) {
+                        transliterator.transliterate(text)
+                    }
 
-        val transliteration =
-            withContext(workerDispatcher) {
-                transliterator.transliterate(text)
+                if (isCurrent(request) && _transliteratorTargetCode == targetCode) {
+                    _translatedTransliteration.value = transliteration
+                }
             }
-
-        if (isCurrent(request) && _transliteratorTargetCode == targetCode) {
-            _translatedTransliteration.value = transliteration
-        }
     }
 
     /**
@@ -630,7 +635,7 @@ class TextTranslationViewModel(
                     return@collect
                 }
 
-                if (consumeTransientSwapDirection(snapshot)) {
+                if (echo.consume(snapshot)) {
                     // A just-settled multi-tap swap can emit the other toggle
                     // direction while the last committed write propagates; the
                     // reserved request must survive that echo.
@@ -652,106 +657,79 @@ class TextTranslationViewModel(
      */
     private fun resolvePendingSwap(snapshot: Selection) {
         val swapDirection = coherenceOf(snapshot) ?: return
-        val baseline = swapBaseline
-        if (baseline != null && swapDirection.matches(reverseOf(baseline))) {
-            // Remember the reverse even when the swap is not settled yet, so a
-            // success arriving afterwards can promote in either order.
-            pendingSwapObserved = true
-        }
+        rememberObservedReverse(swapDirection)
 
         // A swap is authoritative only once every tap's write has reported.
         // Before that the pair may still be the pre-write baseline even though
         // the latest callback has returned, so releasing would start stale work.
-        val allSettled = swapSettledCount >= swapTapCount
-        val expected =
-            when {
-                !allSettled || baseline == null -> null
-                else -> expectedCommittedSwapDirection(baseline, swapCommittedCount)
+        if (swapSettledCount >= swapTapCount) {
+            val expected = swapBaseline?.let { expectedCommittedSwapDirection(it, swapCommittedCount) }
+            if (swapReleases(swapDirection, expected)) {
+                settleSwap(swapDirection, expected)
             }
+        }
+    }
 
-        val releases =
-            when {
-                !allSettled -> false
-
-                baseline == null -> {
-                    pendingPromotion = null
-                    pendingSwapCompleted
-                }
-
-                expected != null && swapDirection.matches(expected) -> {
-                    pendingSwapCompleted
-                }
-
-                pendingSwapCompleted && isThirdDirection(swapDirection) -> {
-                    // A direct target choice supersedes the reverse after the
-                    // swap settled; release without promoting pre-swap output.
-                    pendingPromotion = null
-                    true
-                }
-
-                else -> {
-                    false
-                }
-            }
-
-        if (releases) {
-            val taps = swapTapCount
-            observedDirection = swapDirection
-            hasObservedDirection = true
-            // A multi-tap swap that settles on the committed direction can still
-            // emit the other toggle direction while the last write propagates.
-            // Remember the committed direction so that echo cannot invalidate a
-            // request reserved during the swap.
-            settledSelection =
-                if (baseline != null && taps >= 2 && expected != null && swapDirection.matches(expected)) {
-                    SettledSelection(expected, reverseOf(expected), requestSequence)
-                } else {
-                    null
-                }
-            swapBaseline = null
-            swapTapCount = 0
-            swapSettledCount = 0
-            swapCommittedCount = 0
-            _swapPending.value = false
+    private fun rememberObservedReverse(swapDirection: DirectionKey) {
+        val baseline = swapBaseline ?: return
+        if (swapDirection.matches(reverseOf(baseline))) {
+            // Remember the reverse even when the swap is not settled yet, so a
+            // success arriving afterwards can promote in either order.
+            pendingSwapObserved = true
         }
     }
 
     /**
-     * After a multi-tap swap settles on the committed direction, the pair flow
-     * can still deliver the other toggle direction while the last write
-     * propagates. That value is an echo, not an authoritative selection: keep
-     * the request reserved during the swap alive until the flow reaches the
-     * committed direction. A third direction is a genuine change and is handled
-     * normally.
+     * Whether the latest coherent selection and the committed writes now agree
+     * on an authoritative direction: the expected committed direction, a
+     * missing baseline after every write, or a third direction once the latest
+     * callback completed.
      */
-    private fun consumeTransientSwapDirection(snapshot: Selection): Boolean {
-        val settled = settledSelection ?: return false
-        if (requestSequence != settled.request) {
-            settledSelection = null
-            return false
-        }
+    private fun swapReleases(
+        direction: DirectionKey,
+        expected: DirectionKey?,
+    ): Boolean =
+        when {
+            swapBaseline == null -> {
+                pendingPromotion = null
+                pendingSwapCompleted
+            }
 
-        val direction = coherenceOf(snapshot) ?: return false
-        return when {
-            direction.matches(settled.transient) -> {
-                settled.sawTransient = true
+            expected != null && direction.matches(expected) -> {
+                pendingSwapCompleted
+            }
+
+            pendingSwapCompleted && isThirdDirection(direction) -> {
+                // A direct target choice supersedes the reverse after the swap
+                // settled; release without promoting pre-swap output.
+                pendingPromotion = null
                 true
-            }
-
-            direction.matches(settled.authoritative) && settled.sawTransient -> {
-                settledSelection = null
-                false
-            }
-
-            !direction.matches(settled.authoritative) -> {
-                settledSelection = null
-                false
             }
 
             else -> {
                 false
             }
         }
+
+    /**
+     * Record the settled direction and the transient echo it may still emit.
+     * The echo is tolerated only while the reservation made during the swap is
+     * still in flight and at least two writes committed, because only then can a
+     * delayed intermediate reversal appear; once that request publishes or a
+     * newer one starts, a reverse is a genuine selection.
+     */
+    private fun settleSwap(
+        direction: DirectionKey,
+        expected: DirectionKey?,
+    ) {
+        observedDirection = direction
+        hasObservedDirection = true
+        echo.arm(direction, expected, swapCommittedCount, requestSequence)
+        swapBaseline = null
+        swapTapCount = 0
+        swapSettledCount = 0
+        swapCommittedCount = 0
+        _swapPending.value = false
     }
 
     /**
@@ -828,10 +806,6 @@ class TextTranslationViewModel(
         transliterateInput(pending.output)
     }
 
-    private fun DirectionKey.matches(pending: PendingPromotion): Boolean = source == pending.expectedSource && target == pending.expectedTarget
-
-    private fun DirectionKey.matches(other: DirectionKey): Boolean = source == other.source && target == other.target
-
     private fun invalidateDirection() {
         newRequest()
         clearDerived()
@@ -844,8 +818,12 @@ class TextTranslationViewModel(
 
     private fun newRequest(): Long {
         requestSequence += 1
-        settledSelection = null
+        echo.reset()
         return requestSequence
+    }
+
+    private fun abandonRequest(request: Long) {
+        echo.abandon(request)
     }
 
     private fun incrementInputRevision(): Long {
@@ -1009,3 +987,112 @@ private fun reverseOf(direction: DirectionKey): DirectionKey =
         target = direction.source,
         pair = "",
     )
+
+private data class PendingPromotion(
+    val output: String,
+    val expectedSource: String,
+    val expectedTarget: String,
+)
+
+private sealed interface Prepared {
+    data class Ready(
+        val pair: LanguagePair,
+        val files: PivotPairModelFiles,
+        val direction: DirectionKey,
+        val autoDetect: Boolean,
+    ) : Prepared
+
+    data class Unavailable(
+        val options: LanguageOptionPair?,
+        val pair: LanguagePair?,
+    ) : Prepared
+
+    data object Stale : Prepared
+}
+
+private fun DirectionKey.matches(pending: PendingPromotion): Boolean = source == pending.expectedSource && target == pending.expectedTarget
+
+private fun DirectionKey.matches(other: DirectionKey): Boolean = source == other.source && target == other.target
+
+private class SwapEcho {
+    private var settledSelection: SettledSelection? = null
+    private var inFlightRequest = -1L
+
+    fun start(request: Long) {
+        inFlightRequest = request
+    }
+
+    fun reset() {
+        settledSelection = null
+        inFlightRequest = -1L
+    }
+
+    fun abandon(request: Long) {
+        if (inFlightRequest == request) {
+            reset()
+        }
+    }
+
+    fun arm(
+        direction: DirectionKey,
+        expected: DirectionKey?,
+        committedCount: Int,
+        requestSequence: Long,
+    ) {
+        settledSelection =
+            expected
+                ?.takeIf { direction.matches(it) }
+                ?.takeIf { committedCount >= 2 }
+                ?.takeIf { inFlightRequest == requestSequence }
+                ?.let { SettledSelection(it, reverseOf(it), requestSequence) }
+    }
+
+    fun consume(snapshot: Selection): Boolean {
+        val settled = settledSelection
+        return when {
+            settled == null -> {
+                false
+            }
+
+            inFlightRequest != settled.request -> {
+                settledSelection = null
+                false
+            }
+
+            else -> {
+                coherenceOf(snapshot)?.let { tolerateTransient(settled, it) } ?: false
+            }
+        }
+    }
+
+    private fun tolerateTransient(
+        settled: SettledSelection,
+        direction: DirectionKey,
+    ): Boolean =
+        when {
+            direction.matches(settled.transient) -> {
+                settled.sawTransient = true
+                true
+            }
+
+            direction.matches(settled.authoritative) && settled.sawTransient -> {
+                settledSelection = null
+                false
+            }
+
+            !direction.matches(settled.authoritative) -> {
+                settledSelection = null
+                false
+            }
+
+            else -> {
+                false
+            }
+        }
+
+    fun finish(request: Long): Boolean {
+        val settled = settledSelection
+        reset()
+        return settled != null && settled.request == request && settled.sawTransient
+    }
+}

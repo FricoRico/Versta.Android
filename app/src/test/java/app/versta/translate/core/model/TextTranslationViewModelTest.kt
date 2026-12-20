@@ -823,7 +823,10 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             assertNull(viewModel.installedTransliterator())
             assertEquals("fr", viewModel.installedTransliteratorTarget())
         }
+}
 
+@OptIn(ExperimentalCoroutinesApi::class)
+class TextTranslationSwapSettlementTest : TranslationTestFixture() {
     private fun TestScope.runDoubleSwapBeforeObservation(interposeRunCurrent: Boolean) {
         val provider = FakeTranslationLanguageProvider()
         val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
@@ -1298,7 +1301,8 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
 
             assertEquals("fresh result", viewModel.translated.value)
             assertEquals("Hello", viewModel.input.value)
-            assertEquals("ja", runner.translatePairs.last().target.normalizedCode)
+            val translatedPair = runner.translatePairs.last()
+            assertEquals("ja", translatedPair.target.normalizedCode)
         }
 
     @Test
@@ -1503,5 +1507,75 @@ class TextTranslationSettlementTest : TranslationTestFixture() {
             transliteration.release()
             runCurrent()
             assertEquals("changed result", viewModel.translated.value)
+        }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TextTranslationSwapEchoTest : TranslationTestFixture() {
+    @Test
+    fun `genuine reverse after a settled double swap replaces the published result`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            assertEquals("こんにちは", viewModel.translated.value)
+
+            val firstSwap = viewModel.beginLanguageSwap()
+            val secondSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.translate("Hello")
+            runCurrent()
+
+            viewModel.completeLanguageSwap(firstSwap, true)
+            viewModel.completeLanguageSwap(secondSwap, true)
+            runCurrent()
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+            val settledRevision = viewModel.resultRevision.value
+
+            // A later direct reverse is a genuine choice, not a delayed echo.
+            provider.setDirection("ja", "en")
+            runCurrent()
+
+            assertEquals("", viewModel.translated.value)
+            assertTrue(viewModel.resultRevision.value > settledRevision)
+        }
+
+    @Test
+    fun `genuine reverse after two failed swap writes replaces the published result`() =
+        runTest {
+            val provider = FakeTranslationLanguageProvider()
+            val runner = GatedTranslationRunner(listOf("こんにちは", "fresh result"))
+            val viewModel = newViewModel(provider, runner)
+
+            translateAndRelease(viewModel, runner, "Hello")
+            assertEquals("こんにちは", viewModel.translated.value)
+
+            val firstSwap = viewModel.beginLanguageSwap()
+            val secondSwap = viewModel.beginLanguageSwap()
+            runCurrent()
+
+            viewModel.translate("Hello")
+            runCurrent()
+
+            viewModel.completeLanguageSwap(firstSwap, false)
+            viewModel.completeLanguageSwap(secondSwap, false)
+            runCurrent()
+
+            runner.release()
+            runCurrent()
+            assertEquals("fresh result", viewModel.translated.value)
+            val settledRevision = viewModel.resultRevision.value
+
+            provider.setDirection("ja", "en")
+            runCurrent()
+
+            assertEquals("", viewModel.translated.value)
+            assertTrue(viewModel.resultRevision.value > settledRevision)
         }
 }
