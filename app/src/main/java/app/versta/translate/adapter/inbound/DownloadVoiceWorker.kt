@@ -73,13 +73,17 @@ class DownloadVoiceWorker(
             throw Exception("Invalid metadata file")
         }
 
-        val voiceMetadataFile =
-            File(output.resolve(voiceBundleMetadata.metadata.directory), "metadata.json")
+        val voiceMetadataEntry =
+            voiceBundleMetadata.metadata.firstOrNull()
+                ?: error("No voice synthesis module metadata found")
+
+        val modelDir = output.resolve(voiceMetadataEntry.directory)
+        val voiceMetadataFile = File(modelDir, "metadata.json")
         val voiceMetadata =
             _serializer
                 .decodeFromString<VoiceModelMetadata>(voiceMetadataFile.readText())
                 .setRootPath(
-                    path = output.resolve(voiceBundleMetadata.metadata.directory).toPath(),
+                    path = modelDir.toPath(),
                 )
 
         if (!voiceMetadata.isValid()) {

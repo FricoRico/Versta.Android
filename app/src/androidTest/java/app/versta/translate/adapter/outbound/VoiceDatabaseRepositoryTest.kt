@@ -13,6 +13,7 @@ import app.versta.translate.core.entity.VoiceModel
 import app.versta.translate.core.entity.VoiceModelArchitecture
 import app.versta.translate.core.entity.VoiceModelFilesMetadata
 import app.versta.translate.core.entity.VoiceModelMetadata
+import app.versta.translate.core.entity.VoiceModule
 import app.versta.translate.core.entity.VoiceTokenizerFilesMetadata
 import app.versta.translate.database.DatabaseContainer
 import org.junit.After
@@ -72,14 +73,39 @@ class VoiceDatabaseRepositoryTest {
             bundleRoot.resolve(Supertonic3.styleFileName(it)).writeText("{}")
         }
 
+        val modelsJson = Supertonic3.MODEL_STAGES.joinToString(", ") { "\"$it\": \"$it.mnn\"" }
+        bundleRoot.resolve("metadata.json").writeText(
+            """
+            {
+                "id": "supertonic3",
+                "version": "v2.0.0",
+                "languages": ["en"],
+                "base_model": "Supertone/supertonic-3",
+                "architectures": ["Supertonic3"],
+                "files": {
+                    "inference": {
+                        "models": { $modelsJson },
+                        "config": "tts.json"
+                    },
+                    "tokenizer": { "unicode_indexer": "unicode_indexer.json" },
+                    "voices": [
+                        ${((1..5).map { "F$it" } + (1..5).map { "M$it" }).joinToString(", ") { "\"${Supertonic3.styleFileName(it)}\"" }}
+                    ]
+                }
+            }
+            """.trimIndent(),
+        )
+
         return bundleRoot
     }
 
     private fun supertonic3Model(root: File): VoiceModel {
         val metadata =
             VoiceModelMetadata(
+                id = Supertonic3.ID,
                 version = "v2.0.0",
                 baseModel = "Supertone/supertonic-3",
+                languages = listOf("en"),
                 architectures = listOf(VoiceModelArchitecture.Supertonic3),
                 files =
                     VoiceModelFilesMetadata(
@@ -99,7 +125,21 @@ class VoiceDatabaseRepositoryTest {
         require(metadata.isValid()) { "Fixture bundle must satisfy the metadata contract" }
 
         return VoiceModel(
-            bundle = VoiceBundleMetadata(Supertonic3.ID, "v2.0.0", VoiceMetadataFile("supertonic3")),
+            bundle =
+                VoiceBundleMetadata(
+                    id = Supertonic3.ID,
+                    version = "v2.0.0",
+                    languages = listOf("en"),
+                    modules = listOf("synthesis"),
+                    metadata =
+                        listOf(
+                            VoiceMetadataFile(
+                                directory = "supertonic3",
+                                languages = listOf("en"),
+                                module = VoiceModule.Synthesis,
+                            ),
+                        ),
+                ),
             model = metadata,
         )
     }
@@ -108,11 +148,27 @@ class VoiceDatabaseRepositoryTest {
         root.mkdirs()
 
         return VoiceModel(
-            bundle = VoiceBundleMetadata("voice-broken", "v1.4.0", VoiceMetadataFile("voice-broken")),
+            bundle =
+                VoiceBundleMetadata(
+                    id = "voice-broken",
+                    version = "v1.4.0",
+                    languages = listOf("en"),
+                    modules = listOf("synthesis"),
+                    metadata =
+                        listOf(
+                            VoiceMetadataFile(
+                                directory = "voice-broken",
+                                languages = listOf("en"),
+                                module = VoiceModule.Synthesis,
+                            ),
+                        ),
+                ),
             model =
                 VoiceModelMetadata(
+                    id = "voice-broken",
                     version = "v1.4.0",
                     baseModel = "unknown/unknown",
+                    languages = listOf("en"),
                     // No recognized architecture: voice mapping fails.
                     architectures = emptyList(),
                     files =
