@@ -28,7 +28,10 @@ class VoiceWithModelFilesTest {
         root.mkdirs()
     }
 
-    private fun writeBundle(withVocoder: Boolean = true): File {
+    private fun writeBundle(
+        withVocoder: Boolean = true,
+        withLanguages: Boolean = true,
+    ): File {
         val models =
             mutableMapOf(
                 "duration_predictor" to "duration_predictor.mnn",
@@ -49,10 +52,13 @@ class VoiceWithModelFilesTest {
         }
 
         val modelsJson = models.entries.joinToString(", ") { "\"${it.key}\": \"${it.value}\"" }
+        val languagesJson = if (withLanguages) "\"languages\": [\"en\"]," else ""
         root.resolve("metadata.json").writeText(
             """
             {
+                "id": "supertonic3",
                 "version": "v2.0.0",
+                $languagesJson
                 "base_model": "Supertone/supertonic-3",
                 "architectures": ["Supertonic3"],
                 "files": {
@@ -88,6 +94,23 @@ class VoiceWithModelFilesTest {
     fun loadRejectsIncompleteBundles() {
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
             VoiceWithModelFiles.load(Supertonic3.ID, writeBundle(withVocoder = false).toPath())
+        }
+    }
+
+    @Test
+    fun loadRejectsManifestWithoutLanguages() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            VoiceWithModelFiles.load(Supertonic3.ID, writeBundle(withLanguages = false).toPath())
+        }
+    }
+
+    @Test
+    fun loadRejectsMissingStageFile() {
+        val bundle = writeBundle()
+        assertTrue(bundle.resolve("vocoder.mnn").delete())
+
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            VoiceWithModelFiles.load(Supertonic3.ID, bundle.toPath())
         }
     }
 

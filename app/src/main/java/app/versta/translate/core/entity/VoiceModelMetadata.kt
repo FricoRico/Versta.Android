@@ -12,9 +12,18 @@ enum class VoiceModelArchitecture(
 }
 
 @Serializable
+enum class VoiceModule {
+    @SerialName("synthesis")
+    Synthesis,
+}
+
+@Suppress("LongParameterList") // mirrors SpeechRecognitionMetadata's contract shape
+@Serializable
 class VoiceModelMetadata(
+    val id: String = "",
     val version: String = "",
     @SerialName("base_model") val baseModel: String = "",
+    val languages: List<String>,
     val architectures: List<VoiceModelArchitecture> = emptyList(),
     val files: VoiceModelFilesMetadata,
     var root: Path? = null,
@@ -75,15 +84,19 @@ data class VoiceTokenizerFilesMetadata(
 @Serializable
 data class VoiceMetadataFile(
     val directory: String,
+    val languages: List<String>,
+    val module: VoiceModule,
 )
 
 @Serializable
 class VoiceBundleMetadata(
     val id: String,
     val version: String,
-    val metadata: VoiceMetadataFile,
+    val languages: List<String>,
+    val modules: List<String>,
+    val metadata: List<VoiceMetadataFile>,
 ) {
-    fun isValid() = metadata.directory.isNotEmpty()
+    fun isValid() = metadata.all { it.directory.isNotBlank() } && modules.isNotEmpty()
 }
 
 @Serializable
