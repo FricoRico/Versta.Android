@@ -89,8 +89,10 @@ mid-range device (e.g. Pixel 6a):
 
 - Sink: Play Console → *Android vitals → Crashes and ANRs*. Native C++
   crashes symbolicate because the AAB embeds `SYMBOL_TABLE` debug symbols
-  (see `debugSymbolLevel` in `app/build.gradle.kts`; R8 is off today — if it
-  turns on, GPP auto-uploads `mapping.txt`).
+  (see `debugSymbolLevel` in `app/build.gradle.kts`). R8 is on for release
+  builds, so stack traces are obfuscated; the mapping file is written to
+  `app/build/outputs/mapping/universalRelease/mapping.txt` and GPP uploads it
+  with the bundle.
 - Deliberate choice: **no Firebase/Sentry SDK**. Android vitals is zero-code
   and matches the app's no-telemetry license stance. Revisit only with a
   founder decision and an opt-in switch.
