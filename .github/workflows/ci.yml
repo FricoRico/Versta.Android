@@ -338,6 +338,20 @@ jobs:
           echo "strict lane red as required:"
           grep -E "failed validation|unknown VoiceModelArchitecture" strict.log
 
+  # Offline tests for the nightly gate that release-beta.yml runs from the
+  # default branch. A fake `gh` stands in for the GitHub API; no network.
+  nightly-gate:
+    name: nightly-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the nightly gate script
+        run: bash tools/nightly-gate/test.sh
+
   # Host-side native tests for the Supertonic 3 engine (app/native/tests):
   # tinyjson, tts.json config contract, token-normalization fuzz. The
   # model-dependent tiers are skipped here (no model files in CI) and run on
