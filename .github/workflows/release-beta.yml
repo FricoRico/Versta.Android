@@ -1,8 +1,10 @@
 name: Release (beta)
 
-# One-click beta lane: builds the universal release AAB (all four ABIs),
-# signs it with the upload keystore and publishes it to a Google Play testing
-# track. Manual-only trigger — this workflow is never a per-commit gate.
+# Two entry points: a manual workflow_dispatch (any allowed track) and a
+# nightly schedule at 02:00 UTC that publishes `develop` to `internal` when the
+# default-branch nightly gate approves it. One-click beta lane: builds the
+# universal release AAB (all four ABIs), signs it with the upload keystore and
+# publishes it to a Google Play testing track. Never a per-commit gate.
 #
 # Play auth is keyless: the runner exchanges its GitHub OIDC token for a
 # short-lived Google credential via Workload Identity Federation (the GCP org
@@ -20,6 +22,8 @@ name: Release (beta)
 # never burns a 45-minute native build.
 
 on:
+  schedule:
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       track:
@@ -53,6 +57,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Verify the workflow ref
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/develop|refs/heads/main) ;;
+            *)
+              echo "::error::Release runs must start from develop or main (got '$GITHUB_REF')."
+              exit 1
+              ;;
+          esac
+
       - name: Verify release variables and secrets are configured
         env:
           WIF_PROVIDER: ${{ vars.PLAY_WIF_PROVIDER }}
@@ -80,23 +94,44 @@ jobs:
           echo "WIF identifiers present and well-formed; signing secrets present."
 
   publish:
-    name: publish (${{ inputs.track }})
+    name: publish (${{ inputs.track || 'internal' }})
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
+      actions: read # list nightly records and ci.yml runs from the gate
       id-token: write # mint the GitHub OIDC token that WIF exchanges
-    env:
-      VERSTA_UPLOAD_KEYSTORE_BASE64: ${{ secrets.VERSTA_UPLOAD_KEYSTORE_BASE64 }}
-      VERSTA_UPLOAD_STORE_PASSWORD: ${{ secrets.VERSTA_UPLOAD_STORE_PASSWORD }}
-      VERSTA_UPLOAD_KEY_PASSWORD: ${{ secrets.VERSTA_UPLOAD_KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      # The gate must run from the trusted default-branch workflow revision;
+      # only then may the approved `develop` SHA be checked out below.
+      - name: Check out the nightly gate script
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v4
         with:
+          ref: ${{ github.workflow_sha }}
+          path: .nightly-gate
+          sparse-checkout: tools/nightly-gate/check.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Run the nightly gate
+        if: github.event_name == 'schedule'
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .nightly-gate/tools/nightly-gate/check.sh
+          printf '%s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/nightly-record.txt"
+
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
+        with:
+          ref: ${{ steps.gate.outputs.sha }}
           submodules: recursive
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -105,23 +140,31 @@ jobs:
       # setup-android v3 defaults to the removed legacy `tools` package; skip
       # it and install exact versions explicitly (same as ci.yml).
       - name: Set up Android SDK
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         uses: android-actions/setup-android@v3
         with:
           packages: ""
 
       - name: Install NDK, CMake, platform and build-tools
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.1.13356709" "cmake;3.31.6"
 
       # Keyless Play auth: exchange the GitHub OIDC token via WIF, then
       # impersonate the Play-publisher service account. Writes ADC to
       # GOOGLE_APPLICATION_CREDENTIALS for Gradle Play Publisher.
       - name: Authenticate to Google Play via Workload Identity Federation
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.PLAY_WIF_PROVIDER }}
           service_account: ${{ vars.PLAY_SERVICE_ACCOUNT_EMAIL }}
 
       - name: Materialise signing config from secrets
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
+        env:
+          VERSTA_UPLOAD_KEYSTORE_BASE64: ${{ secrets.VERSTA_UPLOAD_KEYSTORE_BASE64 }}
+          VERSTA_UPLOAD_STORE_PASSWORD: ${{ secrets.VERSTA_UPLOAD_STORE_PASSWORD }}
+          VERSTA_UPLOAD_KEY_PASSWORD: ${{ secrets.VERSTA_UPLOAD_KEY_PASSWORD }}
         run: |
           echo "$VERSTA_UPLOAD_KEYSTORE_BASE64" | base64 -d > versta.keystore
           printf 'storePassword=%s\nkeyPassword=%s\n' \
@@ -130,6 +173,7 @@ jobs:
           chmod 600 versta.keystore keystore.properties
 
       - name: Set up Gradle
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
@@ -143,31 +187,57 @@ jobs:
       # known list. It is a sample project that is never executed here;
       # allow-list its SHA-256 (pinned by the submodule gitlink).
       - name: Validate Gradle wrappers
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         uses: gradle/actions/wrapper-validation@v4
         with:
           allow-checksums: ee3739525a995bcb5601621a6e2daec1f183bbefc375743acc235cec33547e04
 
       - name: Resolve release name
         id: meta
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
+        env:
+          RELEASE_NAME_INPUT: ${{ inputs.release_name }}
+          DEFAULT_SHA: ${{ steps.gate.outputs.sha || github.sha }}
         run: |
-          if [ -n "${{ inputs.release_name }}" ]; then
-            echo "name=${{ inputs.release_name }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)+${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [[ "$RELEASE_NAME_INPUT" == *$'\n'* ]]; then
+            echo "::error::release_name must be a single line."
+            exit 1
           fi
+          if [ -n "$RELEASE_NAME_INPUT" ]; then
+            name="$RELEASE_NAME_INPUT"
+          else
+            name="$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)+${DEFAULT_SHA:0:7}"
+          fi
+          printf 'name=%s\n' "$name" >> "$GITHUB_OUTPUT"
 
       - name: Build and publish universal release bundle
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
+        env:
+          TRACK: ${{ inputs.track || 'internal' }}
+          RELEASE_NAME: ${{ steps.meta.outputs.name }}
         run: >
           ./gradlew :app:publishUniversalReleaseBundle
           -Pversta.play.publish=true
           --console=plain
-          --track "${{ inputs.track }}"
-          --release-name "${{ steps.meta.outputs.name }}"
+          --track "$TRACK"
+          --release-name "$RELEASE_NAME"
 
-      - name: Upload AAB for the build record
+      # Uploaded straight after the Play step so an AAB upload failure keeps
+      # the record and a re-run does not publish the same SHA again.
+      - name: Record the nightly publish
+        if: steps.gate.outputs.publish == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: versta-${{ inputs.track }}-${{ steps.meta.outputs.name }}
+          name: nightly-published-${{ steps.gate.outputs.sha }}
+          path: ${{ runner.temp }}/nightly-record.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload AAB for the build record
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: versta-${{ inputs.track || 'internal' }}-${{ steps.meta.outputs.name }}
           path: app/build/outputs/bundle/universalRelease/*.aab
           retention-days: 30
 

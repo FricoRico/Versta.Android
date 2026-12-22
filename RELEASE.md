@@ -63,13 +63,51 @@ delete that directory (or use a clean checkout) to force a re-fetch.
 ## Shipping a beta build (one click)
 
 1. Confirm the develop HEAD commit is green on the CI workflow (all 3 gates).
-2. Actions → **Release (beta)** → *Run workflow* → track `internal`
+2. Actions → **Release (beta)** → *Run workflow* → branch `develop` (or
+   `main`; `preflight` rejects any other starting ref) → track `internal`
    (or `alpha`/`beta` per rollout phase) → optional release name.
 3. `preflight` verifies secrets; `publish` builds the universal AAB and
    uploads via Gradle Play Publisher. The AAB is also attached to the run.
 4. Success = release visible in Play Console under the chosen track.
    Upload failures (auth, size, version) come back here with owner + ETA —
    do not retry blindly.
+
+## Nightly internal build
+
+The nightly is active only once the default branch's
+`.github/workflows/release-beta.yml` carries a `schedule` trigger (02:00 UTC;
+GitHub may start it late). Until then it is dormant and only manual runs
+happen. A scheduled run publishes the current `develop` HEAD to the `internal`
+track, with release name `versionName` + short SHA. The workflow and
+`tools/nightly-gate/check.sh` must be on the default branch before it can
+fire; the gate always comes from that trusted revision, and no `develop` code
+runs before approval. GitHub pauses schedules in public repositories after
+60 days without activity.
+
+The `publish` job decides first, before checking out `develop`:
+
+- **Skip (green).** A `nightly-published-<full-sha>` record for the resolved
+  SHA means it was already published: the run ends successfully without
+  building. A recorded SHA stays skipped even if it becomes reachable again
+  (A → B → A is skipped for A). Use the manual run to republish a recorded
+  SHA.
+- **Fail (no publish).** The newest `push` run of `ci.yml` on `develop` for
+  exactly that SHA must have concluded `success`. Missing, pending, cancelled
+  and failed all fail the run without publishing.
+- **Publish.** Only then is that exact SHA checked out with recursive
+  submodules, built, and published.
+
+The record is a GitHub Actions artifact on the nightly run, named after the
+full commit SHA, with 90-day retention. Nothing is committed. It is uploaded
+immediately after the Play step, before the AAB upload, so an AAB upload
+failure keeps the record and a re-run does not publish the same SHA again.
+That no-republish guarantee on re-run holds only while `develop` HEAD is
+unchanged; when HEAD moves, the new SHA is evaluated on its own.
+
+Records expire after 90 days and are lost if the upload fails. Either case can
+publish a commit once more, which is harmless on the internal track. Manual
+`workflow_dispatch` runs keep their track choice (default `internal`) and
+optional release name and neither read nor write the nightly record.
 
 ## Smoke pass (run on a device installed from the internal track)
 
