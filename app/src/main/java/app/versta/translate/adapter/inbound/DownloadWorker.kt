@@ -33,11 +33,10 @@ abstract class DownloadWorker(
     private val context: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(context, params) {
-    protected open val downloadStatusIntent: Intent? = null
+    protected abstract val downloadStatusAction: String
 
     private val _workManager = WorkManager.getInstance(context)
 
-    private var _previousProgress = 0
     private val _notification =
         NotificationCompat
             .Builder(applicationContext, DOWNLOAD_NOTIFICATION_CHANNEL_ID)
@@ -96,6 +95,13 @@ abstract class DownloadWorker(
 
         try {
             _queue.poll()?.let { task ->
+                val reporter =
+                    DownloadProgressReporter(
+                        isStopped = { isStopped },
+                        onPercent = { percent -> setForegroundAsync(createForegroundInfo(task.name, percent)) },
+                        onStatus = { status -> setStatus(task.id, status) },
+                    )
+
                 _downloadClient.download(
                     task.uri,
                     task.checksum,
@@ -104,13 +110,7 @@ abstract class DownloadWorker(
                             downloaded: Long,
                             total: Long,
                         ) {
-                            if (isStopped) {
-                                setStatus(task.id, DownloadStatus.Cancelled)
-                                throw CancellationException("Download cancelled")
-                            }
-
-                            setProgress(task.name, downloaded, total)
-                            setStatus(task.id, DownloadStatus.Progress(downloaded, total))
+                            reporter.update(downloaded, total)
                         }
 
                         override fun onCompletion(file: File) {
@@ -174,15 +174,7 @@ abstract class DownloadWorker(
         taskId: UUID,
         status: DownloadStatus,
     ) {
-        if (downloadStatusIntent == null) {
-            Timber.tag(TAG).e("Download status intent is null")
-            return
-        }
-
-        downloadStatusIntent?.putExtra("taskId", taskId.toString())
-        downloadStatusIntent?.putExtra("status", status)
-
-        context.sendBroadcast(downloadStatusIntent)
+        sendStatus(context, downloadStatusAction, taskId, status)
     }
 
     private fun createForegroundInfo(
@@ -214,23 +206,28 @@ abstract class DownloadWorker(
         }
     }
 
-    private fun setProgress(
-        name: String?,
-        downloaded: Long,
-        total: Long,
-    ) {
-        val progress = (downloaded * 100 / total).toInt()
-        if (progress == _previousProgress) {
-            return
-        }
-
-        _previousProgress = progress
-        setForegroundAsync(createForegroundInfo(name, progress))
-    }
-
     companion object {
         private var _downloading = false
         private val _queue: Queue<DownloadQueue> = ArrayDeque()
+
+        /**
+         * Broadcasts a fresh [Intent] for [status], so a queued broadcast can
+         * never have its extras overwritten by a later one.
+         */
+        internal fun sendStatus(
+            context: Context,
+            action: String,
+            taskId: UUID,
+            status: DownloadStatus,
+        ) {
+            val intent =
+                Intent(action).apply {
+                    putExtra("taskId", taskId.toString())
+                    putExtra("status", status)
+                }
+
+            context.sendBroadcast(intent)
+        }
 
         internal val _serializer =
             Json {

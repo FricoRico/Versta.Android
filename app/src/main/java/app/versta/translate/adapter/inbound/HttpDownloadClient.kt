@@ -5,6 +5,8 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okio.BufferedSink
+import okio.BufferedSource
 import okio.buffer
 import okio.sink
 import java.io.File
@@ -15,6 +17,27 @@ import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
+
+/**
+ * Copies [source] into [sink] in 8 KiB reads, reporting the running byte count
+ * and [total] after every read.
+ */
+internal fun transfer(
+    source: BufferedSource,
+    sink: BufferedSink,
+    total: Long,
+    onProgress: (Long, Long) -> Unit,
+) {
+    var downloaded = 0L
+    var bytesRead: Long
+
+    while (source.read(sink.buffer, 8192).also { bytesRead = it } != -1L) {
+        downloaded += bytesRead
+
+        sink.emit()
+        onProgress(downloaded, total)
+    }
+}
 
 class HttpDownloadClient(
     val output: File,
@@ -63,19 +86,7 @@ class HttpDownloadClient(
                             val sink = file.sink().buffer()
                             val source = body.source()
 
-                            var downloaded = 0L
-                            val total = body.contentLength()
-
-                            var bytesRead: Long
-
-                            while (source.read(sink.buffer, 8192).also
-                                    { bytesRead = it } != -1L
-                            ) {
-                                downloaded += bytesRead
-
-                                sink.emit()
-                                listener.onProgressUpdate(downloaded, total)
-                            }
+                            transfer(source, sink, body.contentLength(), listener::onProgressUpdate)
 
                             sink.close()
                             body.close()
