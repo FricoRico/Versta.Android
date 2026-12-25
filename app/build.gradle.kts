@@ -695,8 +695,8 @@ tasks.apply {
 
 // Release-lane wiring: every task that assembles, bundles, or publishes a
 // Release artifact runs the strict gate — covers all Release variants incl.
-// publishUniversalReleaseBundle (the beta dispatch path). Plain compiles (CI's
-// compileUniversalReleaseKotlin) stay on the tolerant lane. Name-pattern
+// publishUniversalReleaseBundle (the beta dispatch path). Plain compiles and R8
+// (CI's minifyUniversalReleaseWithR8) stay on the tolerant lane. Name-pattern
 // wiring at configuration time: no task-graph hooks, configuration-cache safe.
 tasks.configureEach {
     if (

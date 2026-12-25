@@ -260,12 +260,15 @@ jobs:
       - name: Assemble debug (arm64-v8a)
         run: ./gradlew :app:assembleArm64-v8aDebug --console=plain --build-cache
 
-      # Release variants are only exercised by the release lane; keep the
-      # universal-release Kotlin compile covered per commit so a flavour-
-      # scoped dependency gap can't escape to publish time (it did once —
-      # universalRelease lacked the vendored ONNX Runtime AAR, 2026-10-14).
-      - name: Compile universal release Kotlin
-        run: ./gradlew :app:compileUniversalReleaseKotlin --console=plain --build-cache
+      # R8-minify the variant the beta lane publishes so shrinker breakage
+      # fails here, not at publish time. Includes the universal-release
+      # Kotlin compile (flavour-scoped dependency gaps: universalRelease once
+      # lacked the vendored ONNX Runtime AAR, 2026-10-14). Do not swap in an
+      # assemble/bundle Release task: those run the strict catalog gate
+      # (NEU-177). The four-ABI release native build still first runs in the
+      # release lane.
+      - name: Minify universal release (R8)
+        run: ./gradlew :app:minifyUniversalReleaseWithR8 --console=plain --build-cache
 
       # Warm-cache runs must show near-total direct hits here; a hit-rate
       # collapse on an unchanged native tree means the key or launcher
