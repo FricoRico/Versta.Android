@@ -1,7 +1,6 @@
 package app.versta.translate.adapter.inbound
 
 import android.content.Context
-import android.content.Intent
 import androidx.work.WorkerParameters
 import app.versta.translate.MainApplication
 import app.versta.translate.core.entity.DownloadStatus
@@ -18,7 +17,7 @@ class DownloadObjectCharacterRecognitionWorker(
     context: Context,
     parameters: WorkerParameters,
 ) : DownloadWorker(context, parameters) {
-    override val downloadStatusIntent = Intent(DOWNLOAD_OBJECT_CHARACTER_RECOGNITION_STATUS_INTENT)
+    override val downloadStatusAction = DOWNLOAD_OBJECT_CHARACTER_RECOGNITION_STATUS_INTENT
 
     private val _extractionDirectory = context.filesDir
 
