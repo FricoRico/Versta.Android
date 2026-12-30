@@ -13,21 +13,16 @@ import app.versta.translate.MainApplication.Companion.DOWNLOAD_NOTIFICATION_CHAN
 import app.versta.translate.MainApplication.Companion.DOWNLOAD_NOTIFICATION_ID
 import app.versta.translate.R
 import app.versta.translate.core.entity.DownloadStatus
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import timber.log.Timber
 import java.io.File
 import java.net.URI
-import java.util.ArrayDeque
-import java.util.Queue
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
-
-internal data class DownloadQueue(
-    val id: UUID,
-    val name: String?,
-    val uri: URI,
-    val checksum: URI,
-)
 
 abstract class DownloadWorker(
     private val context: Context,
@@ -56,8 +51,6 @@ abstract class DownloadWorker(
 
     private val _downloadClient = HttpDownloadClient(_downloadDirectory)
 
-    private var _activeTaskFailed = false
-
     override suspend fun doWork(): Result {
         val taskId = UUID.fromString(inputData.getString("taskId"))
 
@@ -69,84 +62,44 @@ abstract class DownloadWorker(
             return Result.failure()
         }
 
-        _queue.add(
-            DownloadQueue(
-                id = taskId,
-                name = name,
-                uri = uri,
-                checksum = checksum,
-            ),
-        )
+        return coroutineScope {
+            var own: ForegroundInfo? = null
 
-        setForegroundAsync(createForegroundInfo(name))
-        handleDownloadQueue()
+            val foreground =
+                launch {
+                    activeForeground.filterNotNull().collect { info ->
+                        setForegroundAsync(info)
+                    }
+                }
 
-        return if (_activeTaskFailed) Result.failure() else Result.success()
-    }
-
-    /**
-     * Handles the download queue.
-     */
-    private suspend fun handleDownloadQueue() {
-        if (_downloading || _queue.isEmpty()) {
-            return
-        }
-        _downloading = true
-
-        try {
-            _queue.poll()?.let { task ->
-                val reporter =
-                    DownloadProgressReporter(
+            try {
+                val runner =
+                    DownloadRunner(
+                        client = _downloadClient,
                         isStopped = { isStopped },
-                        onPercent = { percent -> setForegroundAsync(createForegroundInfo(task.name, percent)) },
-                        onStatus = { status -> setStatus(task.id, status) },
+                        onPercent = { percent ->
+                            val info = createForegroundInfo(name, percent)
+                            own = info
+                            activeForeground.value = info
+                        },
+                        onStatus = { status -> setStatus(taskId, status) },
+                        importer = { file -> extractDownload(taskId, file) },
                     )
 
-                _downloadClient.download(
-                    task.uri,
-                    task.checksum,
-                    object : DownloadListener {
-                        override fun onProgressUpdate(
-                            downloaded: Long,
-                            total: Long,
-                        ) {
-                            reporter.update(downloaded, total)
-                        }
-
-                        override fun onCompletion(file: File) {
-                            setForegroundAsync(createForegroundInfo(task.name))
-                            setStatus(task.id, DownloadStatus.Processing)
-
-                            if (!extractDownload(task.id, file)) {
-                                _activeTaskFailed = true
-                                return
-                            }
-
-                            setStatus(task.id, DownloadStatus.Completed)
-                            removeDownloadTask(task.id)
-                        }
-
-                        override fun onError(exception: Exception) {
-                            if (exception !is CancellationException) {
-                                _activeTaskFailed = true
-                            }
-
-                            setStatus(task.id, DownloadStatus.Error(exception))
-                            removeDownloadTask(task.id)
-                        }
-                    },
-                )
+                if (runner.run(uri, checksum)) {
+                    Result.success()
+                } else {
+                    Result.failure()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e)
+                Result.failure()
+            } finally {
+                own?.let { activeForeground.compareAndSet(it, null) }
+                foreground.cancel()
             }
-        } catch (e: Exception) {
-            if (e is CancellationException) {
-                return
-            }
-
-            _activeTaskFailed = true
-            Timber.tag(TAG).e(e)
-        } finally {
-            _downloading = false
-            handleDownloadQueue()
         }
     }
 
@@ -164,10 +117,46 @@ abstract class DownloadWorker(
     ): Boolean = true
 
     /**
-     * Removes the download task from the queue.
+     * Extracts [file] into a staging directory and swaps it in as the installed
+     * bundle, so a cancelled extraction never replaces the installed model.
+     * [register] runs once the new bundle is in place; if it throws, the
+     * previous bundle is restored and the exception is rethrown.
+     *
+     * @return the installed model directory.
      */
-    private fun removeDownloadTask(taskId: UUID) {
-        _queue.removeIf { it.id == taskId }
+    protected fun unpack(
+        extractor: CompressedFileExtractor,
+        file: File,
+        register: (File) -> Unit,
+    ): File {
+        val staging = File(context.filesDir, "unpacked")
+        staging.deleteRecursively()
+
+        try {
+            val staged =
+                file.inputStream().use { stream ->
+                    extractor.extract(
+                        stream = CancellationInputStream(stream, isStopped = { isStopped }),
+                        outputDir = File(staging, file.name.removeSuffix(".tar.gz")),
+                    )
+                } ?: error("Extracted model is missing")
+
+            if (isStopped) {
+                throw CancellationException("Download cancelled")
+            }
+
+            val installed = File(context.filesDir, staged.name)
+            val backup = File(context.filesDir, "${staged.name}.backup")
+            swapModelBundle(staged, installed, backup, register)
+
+            return installed
+        } finally {
+            staging.deleteRecursively()
+
+            if (!file.delete()) {
+                Timber.tag(TAG).e("Deleting file ${file.absolutePath}")
+            }
+        }
     }
 
     internal fun setStatus(
@@ -207,8 +196,63 @@ abstract class DownloadWorker(
     }
 
     companion object {
-        private var _downloading = false
-        private val _queue: Queue<DownloadQueue> = ArrayDeque()
+        /**
+         * The notification of the download that currently holds the lock. Every
+         * running worker mirrors it, so a promoted waiting worker shows the
+         * download that is actually running and its Cancel action targets it.
+         */
+        private val activeForeground = MutableStateFlow<ForegroundInfo?>(null)
+
+        /**
+         * Installs [staged] at [installed], keeping the model already there as
+         * [backup] until [register] succeeds.
+         *
+         * A previous attempt may have died after moving the installed model
+         * aside but before installing its replacement, leaving the last
+         * known-good bundle only in [backup]. It is recovered before another
+         * swap starts. When [register] throws, the previous bundle is restored,
+         * the failure is rethrown and a failed restore is attached as
+         * suppressed.
+         */
+        internal fun swapModelBundle(
+            staged: File,
+            installed: File,
+            backup: File,
+            register: (File) -> Unit,
+        ) {
+            if (!installed.exists() && backup.exists() && !backup.renameTo(installed)) {
+                error("Could not restore the previous model")
+            }
+
+            val hadInstalled = installed.exists()
+
+            backup.deleteRecursively()
+
+            if (hadInstalled && !installed.renameTo(backup)) {
+                error("Could not move the installed model aside")
+            }
+
+            if (!staged.renameTo(installed)) {
+                if (hadInstalled && !backup.renameTo(installed)) {
+                    error("Could not install the downloaded model or restore the previous one")
+                }
+                error("Could not install the downloaded model")
+            }
+
+            val failure = runCatching { register(installed) }.exceptionOrNull()
+
+            if (failure != null) {
+                installed.deleteRecursively()
+
+                if (hadInstalled && !backup.renameTo(installed)) {
+                    failure.addSuppressed(IllegalStateException("Could not restore the previous model"))
+                }
+
+                throw failure
+            }
+
+            backup.deleteRecursively()
+        }
 
         /**
          * Broadcasts a fresh [Intent] for [status], so a queued broadcast can

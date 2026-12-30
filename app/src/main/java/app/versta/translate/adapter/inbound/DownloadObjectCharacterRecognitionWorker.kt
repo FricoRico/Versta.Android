@@ -10,6 +10,7 @@ import app.versta.translate.core.entity.ObjectCharacterRecognitionModuleModel
 import timber.log.Timber
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 const val DOWNLOAD_OBJECT_CHARACTER_RECOGNITION_STATUS_INTENT = "DOWNLOAD_OBJECT_CHARACTER_RECOGNITION_STATUS_UPDATE"
 
@@ -18,8 +19,6 @@ class DownloadObjectCharacterRecognitionWorker(
     parameters: WorkerParameters,
 ) : DownloadWorker(context, parameters) {
     override val downloadStatusAction = DOWNLOAD_OBJECT_CHARACTER_RECOGNITION_STATUS_INTENT
-
-    private val _extractionDirectory = context.filesDir
 
     private val _ocrExtractor = MainApplication.module.extractor
     private val _ocrRepository = MainApplication.module.objectCharacterRecognizerRepository
@@ -31,24 +30,21 @@ class DownloadObjectCharacterRecognitionWorker(
         taskId: UUID,
         file: File,
     ): Boolean {
-        var output: File? = null
-
         try {
-            output =
-                _ocrExtractor.extract(
-                    file = file,
-                    outputDir = _extractionDirectory,
-                )
+            unpack(_ocrExtractor, file) { output ->
+                val modules = readMetadata(output)
 
-            if (!file.delete()) {
-                Timber.tag(TAG).e("Deleting file ${file.absolutePath}")
-            }
+                if (isStopped) {
+                    throw CancellationException("Download cancelled")
+                }
 
-            readMetadata(output).forEach { module ->
-                _ocrRepository.upsertModule(module)
+                modules.forEach { module ->
+                    _ocrRepository.upsertModule(module)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            output?.deleteRecursively()
             setStatus(taskId, DownloadStatus.Error(e))
             Timber.tag(TAG).e(e, "Extracting file ${file.absolutePath}")
             return false
