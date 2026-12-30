@@ -49,7 +49,7 @@ abstract class DownloadWorker(
 
     private val _downloadDirectory = context.cacheDir.resolve("downloads")
 
-    private val _downloadClient = HttpDownloadClient(_downloadDirectory)
+    protected open val downloadClient: DownloadClient by lazy { HttpDownloadClient(_downloadDirectory) }
 
     override suspend fun doWork(): Result {
         val taskId = UUID.fromString(inputData.getString("taskId"))
@@ -64,6 +64,7 @@ abstract class DownloadWorker(
 
         return coroutineScope {
             var own: ForegroundInfo? = null
+            var installed = false
 
             val foreground =
                 launch {
@@ -75,7 +76,7 @@ abstract class DownloadWorker(
             try {
                 val runner =
                     DownloadRunner(
-                        client = _downloadClient,
+                        client = downloadClient,
                         isStopped = { isStopped },
                         onPercent = { percent ->
                             val info = createForegroundInfo(name, percent)
@@ -83,10 +84,13 @@ abstract class DownloadWorker(
                             activeForeground.value = info
                         },
                         onStatus = { status -> setStatus(taskId, status) },
+                        claimInstall = { DownloadInstallGate.claim(id) },
                         importer = { file -> extractDownload(taskId, file) },
                     )
 
-                if (runner.run(uri, checksum)) {
+                installed = runner.run(uri, checksum)
+
+                if (installed) {
                     Result.success()
                 } else {
                     Result.failure()
@@ -97,6 +101,10 @@ abstract class DownloadWorker(
                 Timber.tag(TAG).e(e)
                 Result.failure()
             } finally {
+                if (!installed) {
+                    DownloadInstallGate.release(id)
+                }
+
                 own?.let { activeForeground.compareAndSet(it, null) }
                 foreground.cancel()
             }

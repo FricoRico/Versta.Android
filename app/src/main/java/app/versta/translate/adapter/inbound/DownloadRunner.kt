@@ -20,6 +20,7 @@ internal class DownloadRunner(
     private val isStopped: () -> Boolean,
     private val onPercent: (Int) -> Unit,
     private val onStatus: (DownloadStatus) -> Unit,
+    private val claimInstall: () -> Boolean = { true },
     private val importer: (File) -> Boolean,
 ) {
     private var cancelled = false
@@ -63,7 +64,7 @@ internal class DownloadRunner(
                         ) = reporter.update(downloaded, total)
 
                         override fun onCompletion(file: File) {
-                            if (isStopped()) {
+                            if (isStopped() || !claimInstall()) {
                                 cancel()
                             }
 

@@ -352,6 +352,50 @@ class DownloadRunnerTest {
         }
 
     @Test
+    fun refusedInstallClaim_reportsCancelledOnceAndNeverImports() =
+        downloadTest { client ->
+            val languages = ModelType()
+            val request = Request(this, client, languages, "language", claimInstall = { false })
+            runCurrent()
+
+            client.transfers[0].progress(50, 100)
+            client.transfers[0].complete()
+            runCurrent()
+
+            assertEquals(cancelledAfter(50), request.statuses)
+            assertTrue(languages.imports.isEmpty())
+            assertTrue(request.outcome?.exceptionOrNull() is CancellationException)
+        }
+
+    @Test
+    fun installClaim_isTakenOnceAndOnlyAfterTheTransfer() =
+        downloadTest { client ->
+            var claims = 0
+            val request =
+                Request(
+                    this,
+                    client,
+                    ModelType(),
+                    "language",
+                    claimInstall = {
+                        claims++
+                        true
+                    },
+                )
+            runCurrent()
+
+            client.transfers[0].progress(100, 100)
+            assertEquals("A download that is not installing must stay cancellable", 0, claims)
+
+            client.transfers[0].complete()
+            runCurrent()
+
+            assertEquals(1, claims)
+            assertEquals(completedAfter(100), request.statuses)
+            assertEquals(Result.success(true), request.outcome)
+        }
+
+    @Test
     fun cancellingEveryRequestOfOneType_leavesOtherTypeToComplete() =
         downloadTest { client ->
             val languages = ModelType()
@@ -430,6 +474,7 @@ class DownloadRunnerTest {
         client: DownloadClient,
         private val type: ModelType,
         private val name: String,
+        claimInstall: () -> Boolean = { true },
         importer: Request.() -> Boolean = { true },
     ) {
         val uri = URI("https://models.example/$name.tar.gz")
@@ -448,6 +493,7 @@ class DownloadRunnerTest {
                 isStopped = { stopped },
                 onPercent = { percents += it },
                 onStatus = { type.statuses += name to it },
+                claimInstall = claimInstall,
             ) { file ->
                 type.imports += name to file
                 importer()
