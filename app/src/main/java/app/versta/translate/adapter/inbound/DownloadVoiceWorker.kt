@@ -10,6 +10,7 @@ import app.versta.translate.core.entity.VoiceModelMetadata
 import timber.log.Timber
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 const val DOWNLOAD_VOICE_STATUS_INTENT = "DOWNLOAD_VOICE_STATUS_UPDATE"
 
@@ -18,8 +19,6 @@ class DownloadVoiceWorker(
     parameters: WorkerParameters,
 ) : DownloadWorker(context, parameters) {
     override val downloadStatusAction = DOWNLOAD_VOICE_STATUS_INTENT
-
-    private val _extractionDirectory = context.filesDir
 
     private val _voiceExtractor = MainApplication.module.extractor
     private val _voiceRepository = MainApplication.module.voiceRepository
@@ -31,23 +30,19 @@ class DownloadVoiceWorker(
         taskId: UUID,
         file: File,
     ): Boolean {
-        var output: File? = null
-
         try {
-            output =
-                _voiceExtractor.extract(
-                    file = file,
-                    outputDir = _extractionDirectory,
-                )
+            unpack(_voiceExtractor, file) { output ->
+                val metadata = readMetadata(output)
 
-            if (!file.delete()) {
-                Timber.tag(TAG).e("Deleting file ${file.absolutePath}")
+                if (isStopped) {
+                    throw CancellationException("Download cancelled")
+                }
+
+                _voiceRepository.upsertVoiceModel(metadata)
             }
-
-            val metadata = readMetadata(output)
-            _voiceRepository.upsertVoiceModel(metadata)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            output?.deleteRecursively()
             setStatus(taskId, DownloadStatus.Error(e))
             Timber.tag(TAG).e(e, "Extracting file ${file.absolutePath}")
             return false

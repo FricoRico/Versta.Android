@@ -10,6 +10,7 @@ import app.versta.translate.core.entity.SpeechRecognitionModel
 import timber.log.Timber
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 const val DOWNLOAD_SPEECH_RECOGNITION_STATUS_INTENT = "DOWNLOAD_SPEECH_RECOGNITION_STATUS_UPDATE"
 
@@ -19,8 +20,6 @@ class DownloadSpeechRecognitionWorker(
 ) : DownloadWorker(context, parameters) {
     override val downloadStatusAction = DOWNLOAD_SPEECH_RECOGNITION_STATUS_INTENT
 
-    private val _extractionDirectory = context.filesDir
-
     private val _extractor = MainApplication.module.extractor
     private val _speechRecognitionRepository = MainApplication.module.speechRecognitionRepository
 
@@ -28,23 +27,19 @@ class DownloadSpeechRecognitionWorker(
         taskId: UUID,
         file: File,
     ): Boolean {
-        var output: File? = null
-
         try {
-            output =
-                _extractor.extract(
-                    file = file,
-                    outputDir = _extractionDirectory,
-                )
+            unpack(_extractor, file) { output ->
+                val model = readMetadata(output)
 
-            if (!file.delete()) {
-                Timber.tag(TAG).e("Deleting file ${file.absolutePath}")
+                if (isStopped) {
+                    throw CancellationException("Download cancelled")
+                }
+
+                _speechRecognitionRepository.upsertSpeechRecognitionModel(model)
             }
-
-            val model = readMetadata(output)
-            _speechRecognitionRepository.upsertSpeechRecognitionModel(model)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            output?.deleteRecursively()
             setStatus(taskId, DownloadStatus.Error(e))
             Timber.tag(TAG).e(e, "Extracting file ${file.absolutePath}")
             return false

@@ -10,6 +10,7 @@ import app.versta.translate.core.entity.LanguageModelMetadata
 import timber.log.Timber
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 const val DOWNLOAD_LANGUAGE_STATUS_INTENT = "DOWNLOAD_LANGUAGE_STATUS_UPDATE"
 
@@ -18,8 +19,6 @@ class DownloadLanguageWorker(
     parameters: WorkerParameters,
 ) : DownloadWorker(context, parameters) {
     override val downloadStatusAction = DOWNLOAD_LANGUAGE_STATUS_INTENT
-
-    private val _extractionDirectory = context.filesDir
 
     private val _languageExtractor = MainApplication.module.extractor
     private val _languageRepository = MainApplication.module.languageRepository
@@ -31,23 +30,19 @@ class DownloadLanguageWorker(
         taskId: UUID,
         file: File,
     ): Boolean {
-        var output: File? = null
-
         try {
-            output =
-                _languageExtractor.extract(
-                    file = file,
-                    outputDir = _extractionDirectory,
-                )
+            unpack(_languageExtractor, file) { output ->
+                val metadata = readMetadata(output)
 
-            if (!file.delete()) {
-                Timber.tag(TAG).e("Deleting file ${file.absolutePath}")
+                if (isStopped) {
+                    throw CancellationException("Download cancelled")
+                }
+
+                _languageRepository.upsertLanguageModels(metadata)
             }
-
-            val metadata = readMetadata(output)
-            _languageRepository.upsertLanguageModels(metadata)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            output?.deleteRecursively()
             setStatus(taskId, DownloadStatus.Error(e))
             Timber.tag(TAG).e(e, "Extracting file ${file.absolutePath}")
             return false

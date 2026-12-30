@@ -8,13 +8,11 @@ import android.os.Build
 import android.widget.Toast
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
-import androidx.work.WorkRequest
 import androidx.work.workDataOf
 import app.versta.translate.R
 import app.versta.translate.adapter.inbound.DownloadWorker
 import app.versta.translate.core.entity.DownloadStatus
 import kotlinx.coroutines.flow.MutableStateFlow
-import okhttp3.internal.platform.PlatformRegistry.applicationContext
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -47,7 +45,6 @@ class DownloadManager<T : DownloadTask>(
     private val statusIntentAction: String,
     private val workerClass: Class<out DownloadWorker>,
 ) {
-    private var downloadWorker: WorkRequest? = null
     val downloadTasks = MutableStateFlow<List<T>>(emptyList())
 
     /**
@@ -103,20 +100,14 @@ class DownloadManager<T : DownloadTask>(
 
         manager.enqueue(worker)
         manager.getWorkInfoByIdLiveData(worker.id)
-
-        if (downloadWorker == null) {
-            downloadWorker = worker
-        }
     }
 
     /**
      * Cancels all pending downloads.
      */
     fun cancelDownload() {
-        downloadWorker?.let {
-            WorkManager.getInstance(context).cancelWorkById(it.id)
-        }
-        downloadWorker = null
+        WorkManager.getInstance(context).cancelAllWorkByTag(workerClass.name)
+        clearDownloadTasks()
     }
 
     /**
@@ -163,7 +154,7 @@ class DownloadManager<T : DownloadTask>(
             }
 
             is DownloadStatus.Cancelled -> {
-                clearDownloadTasks()
+                removeDownloadTask(taskId)
             }
 
             else -> {
