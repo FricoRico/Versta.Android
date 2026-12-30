@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import app.versta.translate.R
+import app.versta.translate.adapter.inbound.DownloadInstallGate
 import app.versta.translate.adapter.inbound.DownloadWorker
 import app.versta.translate.core.entity.DownloadStatus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,13 @@ class DownloadManager<T : DownloadTask>(
     private val workerClass: Class<out DownloadWorker>,
 ) {
     val downloadTasks = MutableStateFlow<List<T>>(emptyList())
+
+    /**
+     * Work requests enqueued by this manager, keyed by work ID and mapped to
+     * their task ID. Work IDs are unique per request, so several requests for
+     * one task (a retry) are tracked separately.
+     */
+    private val workTasks = mutableMapOf<UUID, UUID>()
 
     /**
      * Broadcast receiver for download status updates.
@@ -98,16 +106,33 @@ class DownloadManager<T : DownloadTask>(
                 .setInputData(workDataOf(*taskToQueue.getWorkData().toList().toTypedArray()))
                 .build()
 
+        workTasks[worker.id] = taskToQueue.id
         manager.enqueue(worker)
         manager.getWorkInfoByIdLiveData(worker.id)
     }
 
     /**
-     * Cancels all pending downloads.
+     * Cancels this manager's queued and downloading tasks. A download whose
+     * install has already started is left to finish and keeps its row; the
+     * other rows return to idle.
      */
     fun cancelDownload() {
-        WorkManager.getInstance(context).cancelAllWorkByTag(workerClass.name)
-        clearDownloadTasks()
+        val manager = WorkManager.getInstance(context)
+        val claimed = mutableSetOf<UUID>()
+
+        val pending = workTasks.entries.iterator()
+        while (pending.hasNext()) {
+            val (workId, taskId) = pending.next()
+
+            if (DownloadInstallGate.cancel(workId)) {
+                manager.cancelWorkById(workId)
+                pending.remove()
+            } else {
+                claimed += taskId
+            }
+        }
+
+        downloadTasks.value = downloadTasks.value.filter { it.id in claimed }
     }
 
     /**
@@ -120,6 +145,7 @@ class DownloadManager<T : DownloadTask>(
     ) {
         when (status) {
             is DownloadStatus.Completed -> {
+                forgetWork(taskId)
                 triggerDownloadTaskCallback(taskId)
                 removeDownloadTask(taskId)
             }
@@ -206,10 +232,10 @@ class DownloadManager<T : DownloadTask>(
     }
 
     /**
-     * Clears all download tasks.
+     * Removes the tracked work requests of a completed task.
      */
-    fun clearDownloadTasks() {
-        downloadTasks.value = emptyList()
+    private fun forgetWork(taskId: UUID) {
+        workTasks.entries.removeAll { it.value == taskId }
     }
 
     /**
