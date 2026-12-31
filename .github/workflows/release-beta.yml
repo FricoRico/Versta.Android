@@ -149,6 +149,14 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.1.13356709" "cmake;3.31.6"
 
+      # TinyASR is a Rust staticlib; the four-ABI release build needs every
+      # Android target. The channel mirrors app/native/rust-toolchain.toml.
+      - name: Install Rust toolchain
+        if: github.event_name == 'workflow_dispatch' || steps.gate.outputs.publish == 'true'
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup target add --toolchain 1.101.0 aarch64-linux-android x86_64-linux-android thumbv7neon-linux-androideabi i686-linux-android
+
       # Keyless Play auth: exchange the GitHub OIDC token via WIF, then
       # impersonate the Play-publisher service account. Writes ADC to
       # GOOGLE_APPLICATION_CREDENTIALS for Gradle Play Publisher.

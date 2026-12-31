@@ -170,15 +170,18 @@ jobs:
   #
   # Cache contract:
   #   path: .ccache (CCACHE_DIR, inside the workspace)
-  #   key : ccache-arm64-v8a-<runner.os>-ccache<ver>-ndk28.1.13356709-cmake3.31.6-<nativeHash>
+  #   key : ccache-arm64-v8a-<runner.os>-ccache<ver>-ndk28.1.13356709-cmake3.31.6-rust1.101.0-<nativeHash>
   #         nativeHash = git hash-object of
   #           git ls-tree -r HEAD -- app/native .gitmodules   (minus the
   #           generated graphify-out stat indexes)
   #         which covers every main-repo bridge source AND every submodule
   #         gitlink pin. <ver> is the installed ccache version, so a distro
   #         bump degrades to a clean miss instead of mixing cache formats.
-  #         The ndk/cmake segments must track the pins in this job's
-  #         sdkmanager step (and app/build.gradle.kts).
+  #         The ndk/cmake/rust segments must track the pins in this job's
+  #         sdkmanager/rustup steps (and app/build.gradle.kts,
+  #         app/native/rust-toolchain.toml and third_party/tinyasr.cmake).
+  #         ccache does not cache the cargo output; the TinyASR archive
+  #         is rebuilt on every run, whether or not ccache hits.
   #   No restore-keys on purpose: a native change must show a clean cache
   #   MISS and a full rebuild in the log, not a silent partial restore.
   #   ccache content-hashes its compile inputs, so artifacts can never go
@@ -220,6 +223,13 @@ jobs:
       - name: Install NDK, CMake, platform and build-tools
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.1.13356709" "cmake;3.31.6"
 
+      # TinyASR is a Rust staticlib; the channel is pinned in
+      # app/native/rust-toolchain.toml. Only this job's ABI target is needed.
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal --no-self-update
+          rustup target add --toolchain 1.101.0 aarch64-linux-android
+
       # ccache is NOT on the current ubuntu-latest image (exit 127),
       # so install the distro build; its version joins the cache key.
       - name: Install ccache
@@ -235,7 +245,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-arm64-v8a-${{ runner.os }}-ccache${{ steps.ccache-setup.outputs.version }}-ndk28.1.13356709-cmake3.31.6-${{ steps.native-inputs.outputs.hash }}
+          key: ccache-arm64-v8a-${{ runner.os }}-ccache${{ steps.ccache-setup.outputs.version }}-ndk28.1.13356709-cmake3.31.6-rust1.101.0-${{ steps.native-inputs.outputs.hash }}
 
       - name: ccache preflight
         run: ccache --zero-stats

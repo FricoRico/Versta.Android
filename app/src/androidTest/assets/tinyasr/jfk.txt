@@ -1,0 +1,19 @@
+jfk.wav -- speech sample for the TinyASR known-text test
+=========================================================
+
+Source: whisper.cpp `samples/jfk.wav`
+        https://github.com/ggml-org/whisper.cpp/blob/master/samples/jfk.wav
+        (added in commit b0a11594aec50892a02cd8d129eee2dfe93a8bb8)
+
+Licence: the whisper.cpp repository is MIT-licensed. The recording is an
+excerpt from U.S. President John F. Kennedy's 1961 inaugural address, a work
+of the U.S. federal government and therefore in the public domain.
+
+Format: 16 kHz mono PCM16 WAV, 11.0 seconds (176000 samples). The tests
+require exactly this format; see TinyAsrTestSupport.readWav.
+
+Reference text (excerpt):
+  And so my fellow Americans, ask not what your country can do for you, ask
+  what you can do for your country.
+
+The asserted phrase is "ask not what your country can do for you".

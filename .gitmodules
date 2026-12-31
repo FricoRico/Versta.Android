@@ -14,3 +14,6 @@
 	path = app/native/jni/third_party/mnn
 	url = https://github.com/alibaba/MNN.git
 	branch = tags/3.6.1
+[submodule "app/native/jni/third_party/tinyasr"]
+	path = app/native/jni/third_party/tinyasr
+	url = https://github.com/dkaraush/tinyasr.git
