@@ -3,13 +3,15 @@
 This file describes conventions for the C++/JNI bridge library
 `app_versta_translate_bridge` under `app/native/`. It complements the root
 `/AGENTS.md`; read both before writing or modifying native code.
+Consult the [native decisions](../../docs/adr/README.md#translation-inference-and-native-code).
+Keep application logic in Kotlin. Prefer CPU inference and justify an accelerated backend or a specialized engine with measurements.
 
 ## Layout
 
 - `app/native/jni/CMakeLists.txt` — top-level build. Adds `src` and `third_party`, defines the shared library, include dirs, and links the vendored libs.
 - `app/native/jni/src/*.cc` — one JNI binding file per native component (`whisper.cc`, `tinyasr.cc`, `leanmt.cc`, `language_detect.cc`, `vocabulary.cc`, `supertonic.cc`). The Supertonic 3 TTS engine itself is the JNI-free `supertonic_engine.{h,cc}`, so the host tests can build it without a JVM. The OCR pipeline is split across `engine.cc` (JNI entry points, model/session wiring, orchestration) and per-stage translation units `detect.cc` (DB text detection), `dewarp.cc` (baseline-profile dewarp), `recognize.cc` (CTC decode, script routing), `glyphmatte.cc` (style matte, fg color from the F channel, bg = paper sampled from strip pixels masked by the matte), `erase.cc` (text erasure + background field fill, erased-strip patches), `homography.cc` (DLT/affine/similarity fits + 3x3 math), `anchor.cc` (FAST-9, oriented BRIEF-256, PROSAC RANSAC, homography EKF), `blocks.cc` (paragraph-block union-find grouping), and `track.cc` (anchor acquire/relocalize/KLT coarse tracking for the live preview).
 - `app/native/jni/src/include/` — shared headers (`Log.h`, `config.h`, `ocr_pipeline.h` with the OCR `Engine` state shared by the stage units, `tinyjson.h` for `tts.json`/voice-style parsing).
-- `app/native/jni/third_party/` — vendored libraries as git submodules (leanmt, whisper.cpp, tinyasr, cld2, opencv-mobile, MNN, neon-sse). Each with its own `CMakeLists.txt`; per-ABI SIMD flags live here where `ANDROID_ABI` is reliable. `tinyasr.cmake` owns the Rust target mapping and the build-time Cargo invocation (`tinyasr_build.cmake`); it is never part of the host test build.
+- `app/native/jni/third_party/` — pinned submodules and the existing tracked opencv-mobile SDK. Per-ABI SIMD flags live here where `ANDROID_ABI` is reliable. `tinyasr.cmake` owns the Rust target mapping and the build-time Cargo invocation (`tinyasr_build.cmake`); it is never part of the host test build.
 - `app/native/tests/` — host-side (no device, no JVM) tests for the Supertonic 3 engine, run by the CI `native-tests` job: `cmake -S app/native/tests -B build/native-tests && cmake --build build/native-tests && ./build/native-tests/supertonic_test`. Model-dependent tiers run only when `SUPERTONIC_TEST_MODELS` points at an extracted bundle.
 
 ## JNI binding shape
@@ -23,8 +25,8 @@ This file describes conventions for the C++/JNI bridge library
 ## Opaque handle pattern
 
 - One native struct per component (`WhisperModelHandle`, etc.). Kotlin holds a `Long` handle; the native side packs all state into the struct.
-- Keep instances in a module-level `std::unordered_map<jlong, std::unique_ptr<T>>` keyed by a monotonically increasing counter; `jlong 0` means "invalid/uninitialized" and is never a real handle.
-- `create` allocates the struct, stores it, and returns its handle. `destroy`/`close` erases it and deletes the instance.
+- Use a synchronized registry keyed by monotonically increasing `jlong` handles; `0` is invalid. Use `unique_ptr` when teardown is serialized with use, or retain a `shared_ptr` during calls that may overlap close.
+- `create` registers the instance. `destroy`/`close` removes the handle; release the instance only after its last in-flight call finishes.
 - Guard every entry point with a null/bounds check on the handle; a destroyed or unknown handle must be handled gracefully, not dereferenced.
 
 ## Ownership & threading
@@ -91,6 +93,6 @@ This file describes conventions for the C++/JNI bridge library
 
 ## Vendored libraries
 
-- `third_party/` entries are git submodules. Never edit vendored source in place; patch by forking/replacing the submodule, or by wrapping in `src/`.
+- Add native dependencies as Git submodules. Never edit vendored source in place; patch by forking/replacing the submodule, or by wrapping in `src/`.
 - On clone, initialize submodules with `git submodule update --init --recursive`.
 - Per-ABI optimization flags go in the submodule's own `CMakeLists.txt`, not in Gradle flavor arguments (AGP 9 leaks flavor arguments between ABI flavors). For the Rust staticlib the mapping lives in `third_party/tinyasr.cmake`, which compiles TinyASR with the same per-ABI baseline as the bridge: `+dotprod,+fp16` on arm64, `+avx2,+fma,+f16c` on x86_64, and baseline flags on armeabi-v7a and x86.

@@ -2,7 +2,7 @@
 
 This file describes conventions for the Kotlin Android application module
 under `app/`. It complements the root `/AGENTS.md`; read both before writing
-or modifying code here.
+or modifying code here. See the [decision index](../docs/adr/README.md) for rationale.
 
 ## Package layout
 
@@ -10,8 +10,8 @@ All code lives under `app.versta.translate`. One file per top-level
 declaration, named after it (companion objects and secondary types may live
 in the same file when they are implementation details).
 
-- `core/entity` — pure domain models: `data class`, `sealed class`, `enum class`, value objects. No Android framework types except graphics primitives shared with the JNI/render boundary (`android.graphics.PointF`/`Bitmap`/`Matrix`, Compose `Color`); no ViewModel, no `MainApplication`/composition-root access.
-- `core/model` — `ViewModel` subclasses. Own UI state via `MutableStateFlow` + `asStateFlow()`, expose `Flow`s, orchestrate ports. Dependency-injected by constructor.
+- `core/entity` — platform-independent domain values. Keep Android graphics, rendering, resource lookup and download scheduling at the boundaries. Existing exceptions are [migration debt](../docs/adr/0006-domain-independence.md).
+- `core/model` — lifecycle-scoped ViewModels and independently testable workflow classes. Inject dependencies by constructor and expose UI state through read-only `StateFlow`.
 - `adapter/inbound` — driving adapters: WorkManager `Worker`s, notification builders, Activity-registered helpers (`ModelFilePicker`, `TranslateBubble*`).
 - `adapter/outbound` — driven adapters. Ports are Kotlin interfaces declared here; real and mock implementations sit beside them.
 - `bridge` — Kotlin wrappers over the native `app_versta_translate_bridge` library, grouped by domain (`bridge/leanmt`, `bridge/whisper`, `bridge/tinyasr`, `bridge/speech`, `bridge/inference`, `bridge/tokenize`, `bridge/utils`).
@@ -36,16 +36,6 @@ in the same file when they are implementation details).
 - Logging tag: `companion object { private val TAG = ClassName::class.java.simpleName }`; log via `Timber.tag(TAG)`.
 - Sealed class state: singular, meaningful names (`LoadingProgress.Idle/InProgress/Completed/Error`), never `Loading`/`Loaded`.
 
-## Graphify
-
-This project has a graphify knowledge graph at graphify-out/.
-
-Rules:
-- Before answering architecture or codebase questions, read graphify-out/GRAPH_REPORT.md for god nodes and community structure
-- If graphify-out/wiki/index.md exists, navigate it instead of reading raw files
-- After modifying code files in this session, run `graphify update .` to keep the graph current (AST-only, no API cost)
-
-
 ## Kotlin style
 
 - Prefer `val`; only use `var` for `MutableStateFlow` backing fields or genuinely mutable state.
@@ -67,15 +57,16 @@ Rules:
 ## State management
 
 - ViewModel state: `private val _x = MutableStateFlow<T>(initial); val x = _x.asStateFlow()`.
-- Exception: the camera-overlay hot path in `CameraTranslationViewModel` (`detectedBoxes`, `frameWidth`/`frameHeight`, `blockTranslations`) is Compose snapshot state written synchronously from the GL viewfinder thread — publishing over `StateFlow` + coroutine collect costs 1–2 display frames of overlay lag under motion. The LIVE overlay does not ride Compose at all: the GL viewfinder composites it in the same pass as the camera frame (bake-on-content-change + per-frame homography warp — `liveFrameSink` returns `LiveOverlayTick`; `OcrOverlayBaker` rasters canonical-space content for `LiveGlRenderer`). The snapshot state remains for the STILLS presentation, read inside `Canvas(onDraw)`.
-- Combine/flatten derived flows with `map`, `distinctUntilChanged`, `combine`; keep logic in the ViewModel, not the composable.
+- Expose derived UI state with `stateIn` and a meaningful initial value. Plain `Flow` is fine inside a pipeline or repository. Keep mutation private ([VADR-0009](../docs/adr/0009-viewmodel-state.md)).
+- `CameraTranslationViewModel` still holds snapshot properties for the stills canvas. Move frame-sensitive work to the renderer when migrating; keep `liveFrameSink` synchronous so the [live overlay and camera frame stay together](../docs/adr/0032-camera-compositing.md).
+- Keep presentation logic in ViewModels. Extract complex workflows as in `TranslationOrchestrator`.
 - UI collects with `collectAsStateWithLifecycle()` (never `collectAsState()` unless there is no lifecycle).
 - One-off events and dialog visibility are also modeled as state flows, not lambdas passed around.
 
 ## Storage
 
 - **SQLDelight** for app data (language pairs, models, voices, OCR/speech models). Schema in `database/sqldelight/*.sq` with named queries; generate queries by convention. Database access goes through `DatabaseContainer`.
-- **Migrations** are manual: one `MigrationN` class per version in `database/migrations/`, registered in `DatabaseContainer`. Add a new one when the schema changes; never edit an existing migration.
+- SQLDelight applies `.sqm` schema migrations. Register accompanying version-gated Kotlin data transforms (`MigrationN` in `database/migrations/N.kt`) in `DatabaseContainer`. Never edit a shipped migration.
 - **DataStore Preferences** (`Context.dataStore`) for user settings and preferences. Reads are `Flow`s with `DEFAULT_*` fallbacks; writes go through `edit { }`. Keys are `stringPreferencesKey`s in the repository's companion.
 - Never use SharedPreferences.
 
@@ -91,19 +82,18 @@ Rules:
 ## UI (Compose, Material 3 Expressive)
 
 - Screens are top-level `@Composable` functions that receive their ViewModels and `innerPadding` as parameters; registered in `ui/component/Router.kt` with Navigation3 `ListDetailSceneStrategy` panes.
-- Reusable, stateless components go in `ui/component`; screens compose them.
+- Design for compact and expanded windows from the start. Extract reusable or independently meaningful components into `ui/component`; keep simple screen-local composition together.
 - Theming in `ui/theme`: `TranslateTheme`, custom color schemes (`ObsidianTheme`), `Spacing`/`Easing` composition locals consumed as `MaterialTheme.spacing` / `MaterialTheme.easing`, `Typography`.
 - Every screen gets a `@Preview` composable wired with `*Memory`/`*Mock` implementations — no real drivers, no native libraries, no file I/O in previews.
 - Use `Modifier`, `PaddingValues`, and `WindowInsets` for layout; prefer `MaterialTheme.spacing.*` over hard-coded `.dp` values.
 - Strings via `stringResource(R.string.…)`; icons via `ImageVector.vectorResource(R.drawable.…)`. Never hard-code user-visible strings.
 - Mark experimental APIs with `@OptIn(...)` at the composable or function scope, not at file scope.
-- The app-wide mesh gradient (`ui/component/MeshGradientBackground.kt`, Compose `MeshGradientPainter`) is specced in `/DESIGN.md` under *Gradient mesh in the Android app* — consult it before touching the backdrop's placement or colors.
 
 ## Testing
 
 - Tests mirror the package of the class under test; one test file per class, named `XTest`.
 - Pure JVM tests (no `android.*`/`androidx.*` runtime calls) live in `app/src/test` and run in the CI `test` job via `./gradlew :app:testArm64-v8aDebugUnitTest`.
-- Tests that need an Android runtime (device APIs, instrumentation) live in `app/src/androidTest` and run via `./gradlew :app:connectedDebugAndroidTest` (device/emulator required).
+- Tests that need an Android runtime live in `app/src/androidTest` and run via `./gradlew :app:connectedX86_64DebugAndroidTest` on a matching emulator (adjust the flavor for a device).
 - Write unit-style tests against `*Memory`/`*Mock` implementations only — never real drivers, native libraries, file I/O, or the network.
 - One behavior per test; assert observable outcomes, not implementation details.
 - Every new feature ships with unit tests for its core logic.
