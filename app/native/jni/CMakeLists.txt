@@ -15,6 +15,10 @@ add_subdirectory(third_party)
 
 add_library(${CMAKE_PROJECT_NAME} SHARED ${SRC_FILES})
 
+# The imported TinyASR target carries its build-time cargo step; the explicit
+# dependency makes the archive exist before the bridge is linked.
+add_dependencies(${CMAKE_PROJECT_NAME} tinyasr_build)
+
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
         $<BUILD_INTERFACE:${SRC_DIR}>
         $<BUILD_INTERFACE:${THIRD_PARTY_DIR}>
@@ -40,6 +44,7 @@ target_link_libraries(
         cld2
         leanmt
         whisper
+        tinyasr
         MNN
         ${OpenCV_LIBS}
 )

@@ -20,7 +20,7 @@ camera/OCR, speech, and text-to-speech entirely on-device.
 
 - `app/` — the single Android application module (Kotlin + Compose). See `/app/AGENTS.md`.
 - `app/native/` — C++/JNI bridge library `app_versta_translate_bridge`. See `/app/native/AGENTS.md`.
-- `app/native/jni/third_party/` — vendored native libraries kept as git submodules (leanmt, whisper.cpp, cld2, opencv-mobile, MNN, neon-sse). Never edit vendored code in place.
+- `app/native/jni/third_party/` — vendored native libraries kept as git submodules (leanmt, whisper.cpp, tinyasr, cld2, opencv-mobile, MNN, neon-sse). Never edit vendored code in place.
 - `gradle/libs.versions.toml` — single source of truth for dependency versions (version catalog).
 - The sibling repo `Versta.Models` (separate project) contains the Python tooling that exports/quantizes the model bundles consumed by this app. It is out of scope here.
 
@@ -63,6 +63,7 @@ Manual, constructor-based. No Hilt/Koin.
 - Gradle Kotlin DSL (wrapper 9.5.0). Dependencies and versions come from `gradle/libs.versions.toml`. `androidx.compose.ui` `ui`/`ui-graphics` are pinned to `1.12.0-rc01` ahead of the BOM (for `MeshGradientPainter`); drop the pin once a BOM ships 1.12+.
 - AGP 9.3.1, Kotlin 2.3.10, JDK 17 target, compile/target SDK 36, min SDK 28. The `check*AarMetadata` tasks are disabled because the Compose 1.12.0-rc01 AARs declare compileSdk 37 while the SDK channel tops out at 36; re-enable when compileSdk moves to 37.
 - Native code is built via CMake (`app/native/jni/CMakeLists.txt`, C++17, NDK 28.1). See `/app/native/AGENTS.md`.
+- TinyASR contributes a Rust static library built at native-build time by Cargo from the `dkaraush/tinyasr` submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. The toolchain channel and Android targets are pinned in `app/native/rust-toolchain.toml` (Rust `1.101.0`); `app/native/jni/third_party/tinyasr.cmake` reads that channel and the workflows mirror it. TinyASR is linked but not yet used for dictation.
 - ABI product flavors: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`.
 - Useful commands (ABI-flavor scoped — replace `<Flavor>` with `X86`, `X86_64`, `Arm64-v8a`, or `Armeabi-v7a`):
   - `./gradlew :app:compile<Flavor>DebugKotlin` — fast Kotlin compile check.
@@ -75,7 +76,7 @@ Manual, constructor-based. No Hilt/Koin.
   - `./gradlew :app:lintArm64-v8aDebug` — Android lint (config `lint.xml`; pre-existing findings pinned in `lint-baseline.xml`, new findings fail).
   - Baseline refresh is an explicit act only: `./gradlew :app:detektBaseline` / `./gradlew :app:updateLintBaseline`. Never rebaseline to hide new debt.
 - `keystore.properties` (gitignored) provides release signing credentials; `keystore.properties.example` documents the keys. When the file is absent, release signing is skipped so fresh clones and CI can run every Gradle task; debug builds sign with the debug keystore. Never commit secrets.
-- Local toolchain paths on this machine (not on PATH in sandboxed shells): JDK `~/.local/lib/jdk17`, adb `~/Android/Sdk/platform-tools`, graphify `~/.local/bin/graphify`.
+- Local toolchain paths on this machine (not on PATH in sandboxed shells): JDK `~/.local/lib/jdk17`, adb `~/Android/Sdk/platform-tools`, Cargo/rustup `~/.cargo/bin`, graphify `~/.local/bin/graphify`.
 - The `getRemoteData` Gradle task fetches the model-metadata JSON files into `app/src/main/res/raw/` and runs as a `preBuild` dependency. It needs network access on the first build per checkout (the JSONs are gitignored); once the files exist, the task's declared outputs + `onlyIf` skip it, so subsequent builds are incremental and fully offline.
 - Emulator loop for visual checks: AVD `Medium_Phone_API_36.1` (x86_64), launched windowed — `-no-window` segfaults during virtual-scene init on this host. Steps: `assembleX86_64Debug` → `adb install -r` → `am force-stop` → `am start -n app.versta.translate/.MainActivity`. Theme flip without UI: `adb shell cmd uimode night yes|no`.
 - The emulator's `/data` (5.8G) trips the package manager's ~10% low-storage threshold quickly; if installs fail with `INSTALL_FAILED_INSUFFICIENT_STORAGE`, free space or cold-boot first.

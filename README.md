@@ -44,7 +44,19 @@ Versta runs its models entirely on-device through native C++ inference (JNI) and
 - Optical character recognition: PP-OCRv6 models on MNN.
 - Text-to-speech: Supertonic 3 on MNN.
 
+TinyASR (`dkaraush/tinyasr`, pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, Apache-2.0) is linked into the native bridge for evaluation only; dictation and conversation still run on Whisper.
+
 These open-source models are optimized for mobile devices, keeping them lightweight and efficient. In order for the models to be compatible, our conversion tools can be used to export the models to the required format. More information on our [Versta.Models](https://github.com/FricoRico/Versta.Models) GitHub page.
+
+## Native build toolchain
+The native bridge is built with NDK 28.1 and CMake. TinyASR adds a pinned Rust toolchain: install Rust `1.101.0` with rustup and add the Android target for each ABI you build, for example:
+
+```sh
+rustup toolchain install 1.101.0 --profile minimal
+rustup target add --toolchain 1.101.0 aarch64-linux-android
+```
+
+Supported targets are `aarch64-linux-android`, `thumbv7neon-linux-androideabi` (for the `armeabi-v7a` ABI), `i686-linux-android` and `x86_64-linux-android`. The channel and targets are pinned in `app/native/rust-toolchain.toml`. The build fails with a clear message if the toolchain or target is missing; it never downloads anything at build time.
 
 ## Feedback
 Your feedback is crucial to the development of Versta. If you encounter any issues or have suggestions for improvement, please open an issue on our [GitHub issue](https://github.com/FricoRico/Versta.Android/issues) page.
