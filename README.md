@@ -58,6 +58,11 @@ rustup target add --toolchain 1.101.0 aarch64-linux-android
 
 Supported targets are `aarch64-linux-android`, `thumbv7neon-linux-androideabi` (for the `armeabi-v7a` ABI), `i686-linux-android` and `x86_64-linux-android`. The channel and targets are pinned in `app/native/rust-toolchain.toml`. The build fails with a clear message if the toolchain or target is missing; it never downloads anything at build time.
 
+## Architecture
+
+The [decision log](docs/adr/README.md) explains Versta's design choices
+and links to the relevant code, tests and history.
+
 ## Feedback
 Your feedback is crucial to the development of Versta. If you encounter any issues or have suggestions for improvement, please open an issue on our [GitHub issue](https://github.com/FricoRico/Versta.Android/issues) page.
 
