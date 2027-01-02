@@ -31,7 +31,7 @@ class SpeechRecognitionWithFilesTest {
                         .randomUUID()
                         .toString(),
                 )
-        modelDir = testRoot.resolve("whisper-base-en")
+        modelDir = testRoot.resolve("fr-de")
         modelDir.createDirectories()
     }
 
@@ -47,31 +47,31 @@ class SpeechRecognitionWithFilesTest {
     private fun validMetadataJson(): String =
         """
         {
-            "id": "whisper-base-en",
-            "version": "v1.0.0",
-            "base_model": "openai/whisper-base.en",
-            "languages": ["en"],
-            "architectures": ["Whisper"],
+            "id": "fr-de",
+            "version": "v2.0.0",
+            "base_model": "TelegramMessenger/TinyASR",
+            "languages": ["fr", "de"],
+            "architectures": ["TinyASR"],
             "files": {
                 "inference": {
-                    "model": "model.bin",
-                    "vad": "vad.bin"
+                    "model": "fr-de.tzf",
+                    "vad": "silero_vad.onnx"
                 }
             }
         }
         """.trimIndent()
 
     private fun createModelFiles() {
-        modelDir.resolve("model.bin").writeText("fake-model-bytes")
-        modelDir.resolve("vad.bin").writeText("fake-vad-bytes")
+        modelDir.resolve("fr-de.tzf").writeText("fake-model-bytes")
+        modelDir.resolve("silero_vad.onnx").writeText("fake-vad-bytes")
     }
 
     private fun expectedSize(): Long {
         val files =
             listOf(
                 modelDir.resolve("metadata.json"),
-                modelDir.resolve("model.bin"),
-                modelDir.resolve("vad.bin"),
+                modelDir.resolve("fr-de.tzf"),
+                modelDir.resolve("silero_vad.onnx"),
             )
         return files.sumOf { Files.size(it) }
     }
@@ -79,7 +79,7 @@ class SpeechRecognitionWithFilesTest {
     @Test
     fun load_missingMetadataFile_throws() {
         try {
-            SpeechRecognitionWithFiles.load(id = "whisper-base-en", path = modelDir)
+            SpeechRecognitionWithFiles.load(id = "fr-de", path = modelDir)
             fail("Expected IllegalArgumentException")
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("metadata file not found"))
@@ -88,11 +88,11 @@ class SpeechRecognitionWithFilesTest {
 
     @Test
     fun load_invalidMetadata_throws() {
-        val json = validMetadataJson().replace("\"openai/whisper-base.en\"", "\"\"")
+        val json = validMetadataJson().replace("\"TelegramMessenger/TinyASR\"", "\"\"")
         writeMetadata(json)
 
         try {
-            SpeechRecognitionWithFiles.load(id = "whisper-base-en", path = modelDir)
+            SpeechRecognitionWithFiles.load(id = "fr-de", path = modelDir)
             fail("Expected IllegalArgumentException")
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("not complete and valid"))
@@ -104,7 +104,7 @@ class SpeechRecognitionWithFilesTest {
         writeMetadata(validMetadataJson())
 
         try {
-            SpeechRecognitionWithFiles.load(id = "whisper-base-en", path = modelDir)
+            SpeechRecognitionWithFiles.load(id = "fr-de", path = modelDir)
             fail("Expected IllegalArgumentException")
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("not complete and valid"))
@@ -116,15 +116,15 @@ class SpeechRecognitionWithFilesTest {
         writeMetadata(validMetadataJson())
         createModelFiles()
 
-        val model = SpeechRecognitionWithFiles.load(id = "whisper-base-en", path = modelDir)
+        val model = SpeechRecognitionWithFiles.load(id = "fr-de", path = modelDir)
 
-        assertEquals("whisper-base-en", model.id)
-        assertEquals("openai/whisper-base.en", model.baseModel)
-        assertEquals(listOf("en"), model.languages)
-        assertEquals("v1.0.0", model.version)
-        assertEquals(listOf(SpeechRecognitionArchitecture.Whisper), model.architectures)
-        assertEquals(modelDir.resolve("model.bin"), model.inference.model)
-        assertEquals(modelDir.resolve("vad.bin"), model.inference.vad)
+        assertEquals("fr-de", model.id)
+        assertEquals("TelegramMessenger/TinyASR", model.baseModel)
+        assertEquals(listOf("fr", "de"), model.languages)
+        assertEquals("v2.0.0", model.version)
+        assertEquals(listOf(SpeechRecognitionArchitecture.TinyASR), model.architectures)
+        assertEquals(modelDir.resolve("fr-de.tzf"), model.inference.model)
+        assertEquals(modelDir.resolve("silero_vad.onnx"), model.inference.vad)
         assertEquals(expectedSize(), model.size)
         assertTrue(model.isValid())
     }
@@ -133,8 +133,8 @@ class SpeechRecognitionWithFilesTest {
     fun inferenceFilesIsValid_missingModel_returnsFalse() {
         val files =
             SpeechRecognitionInferenceFiles(
-                model = modelDir.resolve("model.bin"),
-                vad = modelDir.resolve("vad.bin"),
+                model = modelDir.resolve("fr-de.tzf"),
+                vad = modelDir.resolve("silero_vad.onnx"),
             )
 
         assertEquals(false, files.isValid())
@@ -145,8 +145,8 @@ class SpeechRecognitionWithFilesTest {
         createModelFiles()
         val files =
             SpeechRecognitionInferenceFiles(
-                model = modelDir.resolve("model.bin"),
-                vad = modelDir.resolve("vad.bin"),
+                model = modelDir.resolve("fr-de.tzf"),
+                vad = modelDir.resolve("silero_vad.onnx"),
             )
 
         assertTrue(files.isValid())

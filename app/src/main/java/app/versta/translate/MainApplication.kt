@@ -39,12 +39,12 @@ import app.versta.translate.adapter.outbound.TextToSpeechInference
 import app.versta.translate.adapter.outbound.TextToSpeechPreferenceDataStoreRepository
 import app.versta.translate.adapter.outbound.TextToSpeechPreferenceRepository
 import app.versta.translate.adapter.outbound.TextToSpeechTokenizer
+import app.versta.translate.adapter.outbound.TinyAsrSpeechRecognition
 import app.versta.translate.adapter.outbound.TranslationEngineManager
 import app.versta.translate.adapter.outbound.TranslationPreferenceDataStoreRepository
 import app.versta.translate.adapter.outbound.TranslationPreferenceRepository
 import app.versta.translate.adapter.outbound.VoiceDatabaseRepository
 import app.versta.translate.adapter.outbound.VoiceRepository
-import app.versta.translate.adapter.outbound.WhisperSpeechRecognition
 import app.versta.translate.bridge.speech.Supertonic3
 import app.versta.translate.core.model.CameraTranslationViewModel
 import app.versta.translate.core.model.CustomThemeViewModel
@@ -329,7 +329,7 @@ class ApplicationModule(
     }
 
     override val speechRecognitionInference: SpeechRecognitionInference by lazy {
-        WhisperSpeechRecognition()
+        TinyAsrSpeechRecognition()
     }
 }
 
@@ -347,6 +347,7 @@ class MainApplication : Application() {
         context = this
         module = ApplicationModule(this)
 
+        removeUnsupportedSpeechRecognitionModels()
         observeLoggingPreference()
     }
 
@@ -356,6 +357,15 @@ class MainApplication : Application() {
         }
 
         syncFileLoggingTree(diagnosticsEnabled = false)
+    }
+
+    // Bundles from an earlier build that this build cannot run occupy storage
+    // it can no longer use; delete them off the main thread so an upgrade
+    // neither crashes nor keeps the files.
+    private fun removeUnsupportedSpeechRecognitionModels() {
+        applicationScope.launch(Dispatchers.IO) {
+            module.speechRecognitionRepository.deleteUnsupportedSpeechRecognitionModels()
+        }
     }
 
     private fun observeLoggingPreference() {

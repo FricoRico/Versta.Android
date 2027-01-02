@@ -8,9 +8,9 @@ import java.nio.file.Path
 import kotlin.io.path.exists
 
 /**
- * On-device speech recognition model bundle: a whisper.cpp GGML model plus the
- * Silero VAD model used for speech segmentation. Loaded from a directory
- * containing a `metadata.json` describing the two model files.
+ * On-device speech recognition model bundle: a TinyASR pack plus the Silero VAD
+ * model its parser reads. Loaded from a directory containing a `metadata.json`
+ * describing the two model files.
  */
 @Serializable
 data class SpeechRecognitionWithFiles(

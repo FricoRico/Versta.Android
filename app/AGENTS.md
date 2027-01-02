@@ -14,7 +14,7 @@ in the same file when they are implementation details).
 - `core/model` — lifecycle-scoped ViewModels and independently testable workflow classes. Inject dependencies by constructor and expose UI state through read-only `StateFlow`.
 - `adapter/inbound` — driving adapters: WorkManager `Worker`s, notification builders, Activity-registered helpers (`ModelFilePicker`, `TranslateBubble*`).
 - `adapter/outbound` — driven adapters. Ports are Kotlin interfaces declared here; real and mock implementations sit beside them.
-- `bridge` — Kotlin wrappers over the native `app_versta_translate_bridge` library, grouped by domain (`bridge/leanmt`, `bridge/whisper`, `bridge/tinyasr`, `bridge/speech`, `bridge/inference`, `bridge/tokenize`, `bridge/utils`).
+- `bridge` — Kotlin wrappers over the native `app_versta_translate_bridge` library, grouped by domain (`bridge/leanmt`, `bridge/tinyasr`, `bridge/speech`, `bridge/inference`, `bridge/tokenize`, `bridge/utils`).
 - `database` — `DatabaseContainer`, SQLDelight schema (`database/sqldelight/*.sq`), manual migrations (`database/migrations/`).
 - `ui/component`, `ui/screen`, `ui/theme` — Compose UI.
 - `utils` — extension functions only. Never business logic.
@@ -72,10 +72,10 @@ in the same file when they are implementation details).
 
 ## Inference
 
-- Native C++/Rust via JNI (`bridge/`) for: translation (LeanMT), speech recognition (whisper.cpp, and the linked-but-unused TinyASR evaluation bridge), language detection (cld2), text-to-speech (Supertonic 3 on MNN), and OCR (PP-OCR models on MNN). See `/app/native/AGENTS.md`.
-- No ONNX Runtime: all on-device inference is native (MNN, LeanMT, whisper.cpp, cld2, TinyASR). Models arrive pre-converted from Versta.Models; never add an ORT/TFLite runtime back for a new model, convert it to MNN instead. TinyASR reads its Silero VAD `.onnx` file with its own parser, not ONNX Runtime.
-- TinyASR is built from the `dkaraush/tinyasr` Rust submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` with Rust `1.101.0` (channel and Android targets pinned in `app/native/rust-toolchain.toml`). It is linked into the bridge for evaluation only: dictation and conversation stay on Whisper until a follow-up switches them.
-- Bridge classes own a native handle: private `external fun`s, guards against `handle == 0L`, `AutoCloseable`, and `System.loadLibrary("app_versta_translate_bridge")` in the companion. See `bridge/whisper/Whisper.kt` for the canonical shape.
+- Native C++/Rust via JNI (`bridge/`) for: translation (LeanMT), speech recognition (TinyASR), language detection (cld2), text-to-speech (Supertonic 3 on MNN), and OCR (PP-OCR models on MNN). See `/app/native/AGENTS.md`.
+- No ONNX Runtime: all on-device inference is native (MNN, LeanMT, cld2, TinyASR). Models arrive pre-converted from Versta.Models; never add an ORT/TFLite runtime back for a new model, convert it to MNN instead. TinyASR reads its Silero VAD `.onnx` file with its own parser, not ONNX Runtime.
+- TinyASR is built from the `dkaraush/tinyasr` Rust submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` with Rust `1.101.0` (channel and Android targets pinned in `app/native/rust-toolchain.toml`). It drives dictation and conversation: one per-language pack per session, endpointed in `bridge/tinyasr/TinyAsrEngine.kt` because the bridge transcribes one whole clip per pass.
+- Bridge classes own a native handle: private `external fun`s, guards against `handle == 0L`, `AutoCloseable`, and `System.loadLibrary("app_versta_translate_bridge")` in the companion. See `bridge/tinyasr/TinyAsr.kt` for the canonical shape.
 - Blocking native calls run on a background dispatcher (`Dispatchers.Default`/`Dispatchers.IO`) from the calling coroutine; never call the native bridge on the main thread.
 - Ports wrap bridge classes so the rest of the app depends on the port, not the JNI wrapper.
 

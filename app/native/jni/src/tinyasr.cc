@@ -3,8 +3,8 @@
 // Kotlin side: bridge/tinyasr/TinyAsr.kt. create() stores an empty context;
 // load() installs the .tzf pack plus silero_vad.onnx and sets the worker
 // thread count; transcribe() runs one full-context file pass over 16 kHz mono
-// float PCM and returns the joined text. Dictation stays on Whisper — this
-// binding only proves the runtime on a clip.
+// float PCM and returns the joined text. Dictation endpoints clips in Kotlin
+// (bridge/tinyasr/TinyAsrEngine.kt) and calls transcribe() once per utterance.
 //
 // Handle discipline per app/native/AGENTS.md: module-level shared_ptr map
 // keyed by a monotonically increasing counter, 0 is invalid, every entry

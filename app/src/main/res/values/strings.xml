@@ -208,6 +208,7 @@
     <string name="conversation_grant_permission">Grant microphone permission</string>
     <string name="conversation_manage_speech_models">Manage speech models</string>
     <string name="conversation_no_model_message">Download a speech recognition model to start listening.</string>
+    <string name="conversation_choose_source_language_message">Choose a source language to start listening.</string>
     <string name="conversation_start_listening">Start listening</string>
     <string name="conversation_stop_listening">Stop listening</string>
     <string name="vision_torch">Torch</string>

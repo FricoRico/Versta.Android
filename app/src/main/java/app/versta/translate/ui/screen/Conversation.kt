@@ -46,11 +46,11 @@ import app.versta.translate.adapter.outbound.LanguagePreferenceMemoryRepository
 import app.versta.translate.adapter.outbound.SpeechRecognitionMemoryRepository
 import app.versta.translate.adapter.outbound.SpeechRecognitionMockInference
 import app.versta.translate.core.entity.AutoDetectLanguage
-import app.versta.translate.core.entity.ExternalSpeechRecognitionModels
 import app.versta.translate.core.entity.Language
 import app.versta.translate.core.entity.LanguageOption
 import app.versta.translate.core.entity.SpeechRecognitionSegment
 import app.versta.translate.core.model.LanguageViewModel
+import app.versta.translate.core.model.LoadingProgress
 import app.versta.translate.core.model.NavigationViewModel
 import app.versta.translate.core.model.ReadyState
 import app.versta.translate.core.model.ScaffoldViewModel
@@ -69,9 +69,12 @@ import com.google.accompanist.permissions.rememberPermissionState
 import com.google.accompanist.permissions.shouldShowRationale
 
 /**
- * Voice-first conversation surface: the user speaks, whisper.cpp transcribes
+ * Voice-first conversation surface: the user speaks, TinyASR transcribes
  * on-device and finished utterances accumulate as a transcript. Mic loudness
  * drives the waveform and gradient mic orb.
+ *
+ * The overlays are ordered by precedence: the microphone-permission prompt,
+ * then the choose-a-source-language prompt, then the missing-pack prompt.
  */
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
@@ -93,8 +96,8 @@ fun Conversation(
     val spectrum by speechRecognitionViewModel.spectrum
         .collectAsStateWithLifecycle(FloatArray(SPECTRUM_BAND_COUNT))
     val readyState by speechRecognitionViewModel.speechRecognitionReadyState.collectAsStateWithLifecycle()
-    val speechRecognitionModels by speechRecognitionViewModel.speechRecognitionModelsByState
-        .collectAsStateWithLifecycle(ExternalSpeechRecognitionModels())
+    val selection by speechRecognitionViewModel.selection.collectAsStateWithLifecycle(null)
+    val loadingProgress by speechRecognitionViewModel.loadingProgress.collectAsStateWithLifecycle(LoadingProgress.Idle)
 
     val sourceLanguage by languageViewModel.sourceLanguage.collectAsStateWithLifecycle(null)
     val targetLanguage by languageViewModel.targetLanguage.collectAsStateWithLifecycle(null)
@@ -104,7 +107,12 @@ fun Conversation(
 
     var pendingStart by remember { mutableStateOf(false) }
 
-    val modelInstalled = speechRecognitionModels.installed.isNotEmpty()
+    val overlay =
+        conversationOverlay(
+            permissionGranted = permissionGranted,
+            sourceChosen = sourceLanguage is Language,
+            packAvailable = selection != null,
+        )
 
     fun startDictation() {
         when (speechRecognitionViewModel.start(scope)) {
@@ -124,6 +132,10 @@ fun Conversation(
                         Toast.LENGTH_LONG,
                     ).show()
             }
+
+            StartResult.Unavailable -> {
+                pendingStart = false
+            }
         }
     }
 
@@ -139,10 +151,26 @@ fun Conversation(
         startDictation()
     }
 
-    // The model can still be loading when the user taps: queue the start and line
-    // it off as soon as the recognizer reports ready.
-    LaunchedEffect(readyState, pendingStart) {
-        if (pendingStart && readyState == ReadyState.Ready) {
+    // A queued start belongs to the pack/language it was requested for; a
+    // source change drops it instead of starting the new selection unasked.
+    LaunchedEffect(selection) {
+        pendingStart = false
+    }
+
+    // A load that fails must release a queued start, or the button stays a
+    // spinner nobody can tap to retry. Keyed on the progress alone: a tap in
+    // the Error state sets pendingStart while the progress still reads Error,
+    // and only the next load's new progress value may clear it.
+    LaunchedEffect(loadingProgress) {
+        if (loadingProgress is LoadingProgress.Error) {
+            pendingStart = false
+        }
+    }
+
+    // The pack can still be loading when the user taps: queue the start and
+    // line it off as soon as the recognizer reports ready.
+    LaunchedEffect(readyState, pendingStart, selection) {
+        if (pendingStart && readyState == ReadyState.Ready && selection != null) {
             pendingStart = false
             startDictation()
         }
@@ -223,31 +251,68 @@ fun Conversation(
                 GradientMicButton(
                     listening = listening || pendingStart,
                     processing = finalizing || (pendingStart && !listening),
-                    enabled = modelInstalled && permissionGranted,
+                    enabled = overlay == ConversationOverlay.Ready,
                     onClick = { onToggle() },
                 )
             }
 
-            if (!permissionGranted) {
-                ConversationPermissionDenied(
-                    state = microphonePermission,
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background),
-                )
-            } else if (!modelInstalled) {
-                ConversationNoModel(
-                    onManage = { navigationViewModel.navigate(Screens.SpeechRecognitionSettings) },
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background),
-                )
+            when (overlay) {
+                ConversationOverlay.Permission -> {
+                    ConversationPermissionDenied(
+                        state = microphonePermission,
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background),
+                    )
+                }
+
+                ConversationOverlay.ChooseSource -> {
+                    ConversationChooseSource(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background),
+                    )
+                }
+
+                ConversationOverlay.NoModel -> {
+                    ConversationNoModel(
+                        onManage = { navigationViewModel.navigate(Screens.SpeechRecognitionSettings) },
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background),
+                    )
+                }
+
+                ConversationOverlay.Ready -> {
+                    Unit
+                }
             }
         }
     }
 }
+
+/** Which prompt the conversation screen shows, in order of precedence. */
+internal enum class ConversationOverlay {
+    Permission,
+    ChooseSource,
+    NoModel,
+    Ready,
+}
+
+internal fun conversationOverlay(
+    permissionGranted: Boolean,
+    sourceChosen: Boolean,
+    packAvailable: Boolean,
+): ConversationOverlay =
+    when {
+        !permissionGranted -> ConversationOverlay.Permission
+        !sourceChosen -> ConversationOverlay.ChooseSource
+        !packAvailable -> ConversationOverlay.NoModel
+        else -> ConversationOverlay.Ready
+    }
 
 @Composable
 private fun ConversationLanguageChip(
@@ -354,6 +419,21 @@ private fun ConversationPermissionDenied(
                 Text(text = stringResource(R.string.conversation_grant_permission))
             }
         }
+    }
+}
+
+@Composable
+private fun ConversationChooseSource(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.padding(MaterialTheme.spacing.large),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = stringResource(R.string.conversation_choose_source_language_message),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
     }
 }
 

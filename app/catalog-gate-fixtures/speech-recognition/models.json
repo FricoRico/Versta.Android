@@ -1,19 +1,18 @@
 [
   {
-    "id": "large-v3-turbo-q8_0",
-    "name": "Whisper Large Turbo",
-    "base_model": "ggerganov/whisper.cpp",
+    "id": "fr-de",
+    "name": "TinyASR fr-de",
+    "base_model": "TelegramMessenger/TinyASR",
     "architectures": [
-      "Whisper"
+      "TinyASR"
     ],
-    "size": 811329223,
-    "version": "v1.0.0",
-    "bundle": "https://models.versta.app/speech-recognition/v1.0.0/whisper.large-bundle.tar.gz",
-    "checksum": "https://models.versta.app/speech-recognition/v1.0.0/whisper.large-bundle.tar.sha256",
+    "size": 34194779,
+    "version": "v2.0.0",
+    "bundle": "https://models.versta.app/speech-recognition/v2.0.0/tinyasr.fr-de-bundle.tar.gz",
+    "checksum": "https://models.versta.app/speech-recognition/v2.0.0/tinyasr.fr-de-bundle.tar.sha256",
     "languages": [
-      "en",
-      "ja",
-      "nl"
+      "fr",
+      "de"
     ]
   }
 ]

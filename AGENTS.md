@@ -25,7 +25,7 @@ camera/OCR, speech, and text-to-speech entirely on-device.
 
 - `app/` — the single Android application module (Kotlin + Compose). See `/app/AGENTS.md`.
 - `app/native/` — C++/JNI bridge library `app_versta_translate_bridge`. See `/app/native/AGENTS.md`.
-- `app/native/jni/third_party/` — pinned submodules (leanmt, whisper.cpp, tinyasr, cld2, MNN, neon-sse) and the existing tracked opencv-mobile SDK. Never edit vendored code in place.
+- `app/native/jni/third_party/` — pinned submodules (leanmt, tinyasr, cld2, MNN, neon-sse) and the existing tracked opencv-mobile SDK. Never edit vendored code in place.
 - `gradle/libs.versions.toml` — single source of truth for dependency versions (version catalog).
 - The sibling repo `Versta.Models` (separate project) contains the Python tooling that exports/quantizes the model bundles consumed by this app. It is out of scope here.
 
@@ -69,7 +69,7 @@ Manual, constructor-based. No Hilt/Koin.
 - Gradle Kotlin DSL (wrapper 9.5.0). Dependencies and versions come from `gradle/libs.versions.toml`. `androidx.compose.ui` `ui`/`ui-graphics` are pinned to `1.12.0-rc01` ahead of the BOM (for `MeshGradientPainter`); drop the pin once a BOM ships 1.12+.
 - AGP 9.3.1, Kotlin 2.3.10, JDK 17 target, compile/target SDK 36, min SDK 28. The `check*AarMetadata` tasks are disabled because the Compose 1.12.0-rc01 AARs declare compileSdk 37 while the SDK channel tops out at 36; re-enable when compileSdk moves to 37.
 - Native code is built via CMake (`app/native/jni/CMakeLists.txt`, C++17, NDK 28.1). See `/app/native/AGENTS.md`.
-- TinyASR contributes a Rust static library built at native-build time by Cargo from the `dkaraush/tinyasr` submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. The toolchain channel and Android targets are pinned in `app/native/rust-toolchain.toml` (Rust `1.101.0`); `app/native/jni/third_party/tinyasr.cmake` reads that channel and the workflows mirror it. TinyASR is linked but not yet used for dictation.
+- TinyASR contributes a Rust static library built at native-build time by Cargo from the `dkaraush/tinyasr` submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. The toolchain channel and Android targets are pinned in `app/native/rust-toolchain.toml` (Rust `1.101.0`); `app/native/jni/third_party/tinyasr.cmake` reads that channel and the workflows mirror it. TinyASR drives dictation and conversation, with Kotlin endpointing in `app/src/main/java/app/versta/translate/bridge/tinyasr/TinyAsrEngine.kt`.
 - ABI product flavors: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`.
 - Useful commands (ABI-flavor scoped — replace `<Flavor>` with `X86`, `X86_64`, `Arm64-v8a`, or `Armeabi-v7a`):
   - `./gradlew :app:compile<Flavor>DebugKotlin` — fast Kotlin compile check.
