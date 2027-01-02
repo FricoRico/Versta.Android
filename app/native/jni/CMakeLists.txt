@@ -43,7 +43,6 @@ target_link_libraries(
         GLESv2
         cld2
         leanmt
-        whisper
         tinyasr
         MNN
         ${OpenCV_LIBS}

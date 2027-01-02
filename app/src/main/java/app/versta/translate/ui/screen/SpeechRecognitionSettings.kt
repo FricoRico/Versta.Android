@@ -39,8 +39,8 @@ import app.versta.translate.core.entity.DownloadStatus
 import app.versta.translate.core.entity.ExternalSpeechRecognitionDownloadTask
 import app.versta.translate.core.entity.ExternalSpeechRecognitionModelDefinition
 import app.versta.translate.core.entity.ExternalSpeechRecognitionModelWithState
-import app.versta.translate.core.entity.ExternalSpeechRecognitionModels
 import app.versta.translate.core.entity.Language
+import app.versta.translate.core.entity.speechRecognitionLanguageCode
 import app.versta.translate.core.model.LanguageViewModel
 import app.versta.translate.core.model.NavigationViewModel
 import app.versta.translate.core.model.ScaffoldViewModel
@@ -65,9 +65,7 @@ fun SpeechRecognitionSettings(
     navigationViewModel: NavigationViewModel,
     speechRecognitionViewModel: SpeechRecognitionViewModel,
 ) {
-    val speechRecognitionModels by speechRecognitionViewModel.speechRecognitionModelsByState.collectAsStateWithLifecycle(
-        ExternalSpeechRecognitionModels(),
-    )
+    val speechRecognitionModels by speechRecognitionViewModel.speechRecognitionSettingsModels.collectAsStateWithLifecycle()
     val downloadTasks by speechRecognitionViewModel.downloadTasks.collectAsStateWithLifecycle()
     val translationLanguageIsoCodes by speechRecognitionViewModel.translationLanguageIsoCodes
         .collectAsStateWithLifecycle(emptySet())
@@ -259,21 +257,22 @@ private fun LazyListScope.SpeechRecognitionModels(
     items(
         count = models.size,
         key = { models[it].definition.id },
-    ) { it ->
-        val modelWithState = remember(models[it]) { models[it] }
+    ) { index ->
+        val modelWithState = remember(models[index]) { models[index] }
         val model = modelWithState.definition
         val task = downloadTasks.firstOrNull { it.model == model }
         val languages =
             model.languages
+                .mapNotNull { speechRecognitionLanguageCode(it) }
                 .filter { it in translationLanguageIsoCodes }
+                .distinct()
                 .map { Language.fromIsoCode(it) }
-                .distinctBy { it.isoCode }
                 .sortedBy { it.name }
 
         val size = ((modelWithState.extracted ?: model.size) / 1e6)
 
         SettingsButtonItem(
-            index = it + 1,
+            index = index + 1,
             groupSize = models.size + 1,
             modifier = Modifier.animateItem(),
             colors = SettingsDefaults.colors(supportingColor = MaterialTheme.colorScheme.onSurfaceVariant),

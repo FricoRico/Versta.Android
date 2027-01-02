@@ -13,14 +13,14 @@ class SpeechRecognitionMemoryRepository : SpeechRecognitionRepository {
 
     private val _models =
         mutableMapOf(
-            "whisper-base-en" to
+            "en-es-it-pt" to
                 SpeechRecognitionWithFiles(
-                    id = "whisper-base-en",
+                    id = "en-es-it-pt",
                     path = _mockPath,
-                    baseModel = "openai/whisper-base.en",
-                    architectures = listOf(SpeechRecognitionArchitecture.Whisper),
-                    languages = listOf("en"),
-                    version = "v1.0.0",
+                    baseModel = "TelegramMessenger/TinyASR",
+                    architectures = listOf(SpeechRecognitionArchitecture.TinyASR),
+                    languages = listOf("en", "es", "it", "pt"),
+                    version = "v2.0.0",
                     inference =
                         SpeechRecognitionInferenceFiles(
                             model = _mockPath,
@@ -28,8 +28,6 @@ class SpeechRecognitionMemoryRepository : SpeechRecognitionRepository {
                         ),
                 ),
         )
-
-    override fun getSpeechRecognitionModel(id: String) = _models[id]
 
     override fun getSpeechRecognitionModels(): Flow<List<SpeechRecognitionWithFiles>> = flowOf(_models.values.toList())
 
@@ -39,5 +37,9 @@ class SpeechRecognitionMemoryRepository : SpeechRecognitionRepository {
 
     override fun deleteSpeechRecognitionModel(id: String) {
         _models.remove(id)
+    }
+
+    override fun deleteUnsupportedSpeechRecognitionModels() {
+        return
     }
 }

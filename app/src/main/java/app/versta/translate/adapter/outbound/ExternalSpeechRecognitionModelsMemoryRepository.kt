@@ -12,15 +12,15 @@ class ExternalSpeechRecognitionModelsMemoryRepository : ExternalSpeechRecognitio
     private val _definitions =
         listOf(
             ExternalSpeechRecognitionModelDefinition(
-                id = "whisper-base-en",
-                name = "Whisper Base (English)",
-                baseModel = "openai/whisper-base.en",
-                architectures = listOf(SpeechRecognitionArchitecture.Whisper),
-                languages = listOf("en"),
-                size = 147322514,
-                version = "v1.0.0",
-                bundle = "https://mock.versta.app/whisper-base-en-bundle.tar.gz",
-                checksum = "https://mock.versta.app/whisper-base-en-bundle.tar.gz.sha256",
+                id = "en-es-it-pt",
+                name = "TinyASR en-es-it-pt",
+                baseModel = "TelegramMessenger/TinyASR",
+                architectures = listOf(SpeechRecognitionArchitecture.TinyASR),
+                languages = listOf("en", "es", "it", "pt"),
+                size = 34194779,
+                version = "v2.0.0",
+                bundle = "https://mock.versta.app/tinyasr.en-es-it-pt-bundle.tar.gz",
+                checksum = "https://mock.versta.app/tinyasr.en-es-it-pt-bundle.tar.sha256",
             ),
         )
 

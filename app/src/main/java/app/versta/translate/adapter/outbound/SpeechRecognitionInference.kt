@@ -24,7 +24,7 @@ interface SpeechRecognitionInference {
     fun setSourceLanguage(isoCode: String?)
 
     /**
-     * Loads the whisper + VAD model bundle and prepares the recognizer.
+     * Loads the recognizer's pack + VAD files and prepares it.
      */
     fun load(
         files: SpeechRecognitionInferenceFiles,

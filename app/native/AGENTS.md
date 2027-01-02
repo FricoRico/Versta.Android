@@ -9,22 +9,22 @@ Keep application logic in Kotlin. Prefer CPU inference and justify an accelerate
 ## Layout
 
 - `app/native/jni/CMakeLists.txt` — top-level build. Adds `src` and `third_party`, defines the shared library, include dirs, and links the vendored libs.
-- `app/native/jni/src/*.cc` — one JNI binding file per native component (`whisper.cc`, `tinyasr.cc`, `leanmt.cc`, `language_detect.cc`, `vocabulary.cc`, `supertonic.cc`). The Supertonic 3 TTS engine itself is the JNI-free `supertonic_engine.{h,cc}`, so the host tests can build it without a JVM. The OCR pipeline is split across `engine.cc` (JNI entry points, model/session wiring, orchestration) and per-stage translation units `detect.cc` (DB text detection), `dewarp.cc` (baseline-profile dewarp), `recognize.cc` (CTC decode, script routing), `glyphmatte.cc` (style matte, fg color from the F channel, bg = paper sampled from strip pixels masked by the matte), `erase.cc` (text erasure + background field fill, erased-strip patches), `homography.cc` (DLT/affine/similarity fits + 3x3 math), `anchor.cc` (FAST-9, oriented BRIEF-256, PROSAC RANSAC, homography EKF), `blocks.cc` (paragraph-block union-find grouping), and `track.cc` (anchor acquire/relocalize/KLT coarse tracking for the live preview).
+- `app/native/jni/src/*.cc` — one JNI binding file per native component (`tinyasr.cc`, `leanmt.cc`, `language_detect.cc`, `vocabulary.cc`, `supertonic.cc`). The Supertonic 3 TTS engine itself is the JNI-free `supertonic_engine.{h,cc}`, so the host tests can build it without a JVM. The OCR pipeline is split across `engine.cc` (JNI entry points, model/session wiring, orchestration) and per-stage translation units `detect.cc` (DB text detection), `dewarp.cc` (baseline-profile dewarp), `recognize.cc` (CTC decode, script routing), `glyphmatte.cc` (style matte, fg color from the F channel, bg = paper sampled from strip pixels masked by the matte), `erase.cc` (text erasure + background field fill, erased-strip patches), `homography.cc` (DLT/affine/similarity fits + 3x3 math), `anchor.cc` (FAST-9, oriented BRIEF-256, PROSAC RANSAC, homography EKF), `blocks.cc` (paragraph-block union-find grouping), and `track.cc` (anchor acquire/relocalize/KLT coarse tracking for the live preview).
 - `app/native/jni/src/include/` — shared headers (`Log.h`, `config.h`, `ocr_pipeline.h` with the OCR `Engine` state shared by the stage units, `tinyjson.h` for `tts.json`/voice-style parsing).
 - `app/native/jni/third_party/` — pinned submodules and the existing tracked opencv-mobile SDK. Per-ABI SIMD flags live here where `ANDROID_ABI` is reliable. `tinyasr.cmake` owns the Rust target mapping and the build-time Cargo invocation (`tinyasr_build.cmake`); it is never part of the host test build.
 - `app/native/tests/` — host-side (no device, no JVM) tests for the Supertonic 3 engine, run by the CI `native-tests` job: `cmake -S app/native/tests -B build/native-tests && cmake --build build/native-tests && ./build/native-tests/supertonic_test`. Model-dependent tiers run only when `SUPERTONIC_TEST_MODELS` points at an extracted bundle.
 
 ## JNI binding shape
 
-- Native methods are declared on Kotlin bridge classes as instance `private external fun`s (never `@JvmStatic` companion statics); the class wraps them with public guarded methods. See `bridge/whisper/Whisper.kt` for the canonical Kotlin shape.
-- The JNI symbol for a method is `Java_app_versta_translate_bridge_<package>_<Class>_<method>`. Keep the JNI name in sync with the Kotlin class (`bridge.whisper.WhisperModel` → `Java_app_versta_translate_bridge_whisper_WhisperModel_create`).
+- Native methods are declared on Kotlin bridge classes as instance `private external fun`s (never `@JvmStatic` companion statics); the class wraps them with public guarded methods. See `bridge/tinyasr/TinyAsr.kt` for the canonical Kotlin shape.
+- The JNI symbol for a method is `Java_app_versta_translate_bridge_<package>_<Class>_<method>`. Keep the JNI name in sync with the Kotlin class (`bridge.tinyasr.TinyAsr` → `Java_app_versta_translate_bridge_tinyasr_TinyAsr_create`).
 - JNI entry points are declared inside `extern "C" { }` blocks. Export with `JNIEXPORT` / `JNICALL`, first two parameters always `JNIEnv *env, jobject` (or `jclass` for statics).
 - Convert strings with the local `jstr(JNIEnv*, jstring)` helper; release all `GetStringUTFChars`/`GetStringUTFRegion` buffers and local references before returning.
 - Do not throw across the JNI boundary. Return `0`/`nullptr`/`0L` to signal failure; the Kotlin side decides how to surface it.
 
 ## Opaque handle pattern
 
-- One native struct per component (`WhisperModelHandle`, etc.). Kotlin holds a `Long` handle; the native side packs all state into the struct.
+- One native struct per component (`LeanmtModelHandle`, etc.). Kotlin holds a `Long` handle; the native side packs all state into the struct.
 - Use a synchronized registry keyed by monotonically increasing `jlong` handles; `0` is invalid. Use `unique_ptr` when teardown is serialized with use, or retain a `shared_ptr` during calls that may overlap close.
 - `create` registers the instance. `destroy`/`close` removes the handle; release the instance only after its last in-flight call finishes.
 - Guard every entry point with a null/bounds check on the handle; a destroyed or unknown handle must be handled gracefully, not dereferenced.
@@ -32,8 +32,8 @@ Keep application logic in Kotlin. Prefer CPU inference and justify an accelerate
 ## Ownership & threading
 
 - Native calls are blocking. The Kotlin side must invoke them from a background coroutine dispatcher, never the main thread; there is no async native API.
-- Protect shared native state with `std::mutex` (see the process-loop mutex in `whisper.cc`). The JNI calls from multiple threads — one lock per critical section, not one global lock.
-- The model file handle outlives the recognizer/session; the session must not outlive the model (Kotlin `teardownSession` mirrors this ordering).
+- Protect shared native state with `std::mutex` (see the per-context mutex in `tinyasr.cc`). The JNI calls from multiple threads — one lock per critical section, not one global lock.
+- The model file handle outlives the recognizer/session; the session must not outlive the model.
 - Memory maps (mmap) are used for model files; document the lifetime contract between model, recognizer, and the byte buffer in the owning class.
 
 ## C++ style & build
@@ -83,7 +83,7 @@ Keep application logic in Kotlin. Prefer CPU inference and justify an accelerate
 
 ## TinyASR (Rust)
 
-- Source: `github.com/dkaraush/tinyasr`, submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. It is linked but **not used for dictation**; Whisper still drives speech recognition.
+- Source: `github.com/dkaraush/tinyasr`, submodule pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`. It drives dictation and conversation; Kotlin endpoints clips in `bridge/tinyasr/TinyAsrEngine.kt` and calls `transcribe` once per finished utterance.
 - Build: `third_party/tinyasr.cmake` maps `ANDROID_ABI` to the Rust triple (`armeabi-v7a` is `thumbv7neon-linux-androideabi` with the NDK `armv7a-linux-androideabi` triple) and runs `tinyasr_build.cmake` from an always-run target, so no source change is missed. The crate's own `Cargo.toml` declares `crate-type = ["rlib", "staticlib"]`, the `c-api` feature, and zero dependencies; the build resolves `--offline` from that empty dependency set. Cargo writes a generated, upstream-ignored `Cargo.lock` into the submodule working tree, but no lock is ever added to the submodule or the repository.
 - Toolchain: Rust `1.101.0` via rustup, channel and Android targets pinned once in `app/native/rust-toolchain.toml`; `tinyasr.cmake` reads that channel. Workflows install it plus `aarch64-linux-android` (ci assemble), `x86_64-linux-android` (connected tests), and all four Android targets (release beta). A missing toolchain/target fails the native build with a clear message; it never downloads, skips or stubs.
 - Configure-time lookup: Cargo is resolved in `tinyasr.cmake` (with a `~/.cargo/bin` hint) and its version checked against the pin at CMake configure time, from `app/native` so `rust-toolchain.toml` applies. `tinyasr_build.cmake` only invokes the already-verified Cargo.

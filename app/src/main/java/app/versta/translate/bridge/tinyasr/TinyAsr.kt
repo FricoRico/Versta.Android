@@ -18,8 +18,6 @@ import java.nio.file.Path
  *
  * A failed [load] leaves the instance open but unloaded, so it can be retried
  * or closed. A successful repeated [load] replaces the previous engine.
- * Dictation and conversation remain on Whisper; this bridge is evaluation
- * only.
  */
 class TinyAsr : AutoCloseable {
     @Volatile

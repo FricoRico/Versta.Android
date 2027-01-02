@@ -2565,17 +2565,6 @@
     </issue>
 
     <issue
-        id="BinaryOperationInTimber"
-        message="Replace String concatenation with Timber&apos;s string formatting"
-        errorLine1="                                    &quot;metrics: pass=%d abort=%d vadSkip=%d audioSec=%.3f &quot; +"
-        errorLine2="                                    ^">
-        <location
-            file="src/main/java/app/versta/translate/adapter/outbound/WhisperSpeechRecognition.kt"
-            line="267"
-            column="37"/>
-    </issue>
-
-    <issue
         id="ObsoleteSdkInt"
         message="This folder configuration (`v26`) is unnecessary; `minSdkVersion` is 28. Merge all the resources in this folder into `mipmap-anydpi`.">
         <location

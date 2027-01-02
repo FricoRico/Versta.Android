@@ -40,11 +40,11 @@ For more details, please refer to the [LICENSE.md](LICENSE.md) file and visit [S
 Versta runs its models entirely on-device through native C++ inference (JNI) and MNN, so translations are fast and accurate without an internet connection. The current stack includes:
 
 - Translation: LeanMT (Firefox MT) models.
-- Speech recognition: Whisper.cpp.
+- Speech recognition: TinyASR per-language packs.
 - Optical character recognition: PP-OCRv6 models on MNN.
 - Text-to-speech: Supertonic 3 on MNN.
 
-TinyASR (`dkaraush/tinyasr`, pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, Apache-2.0) is linked into the native bridge for evaluation only; dictation and conversation still run on Whisper.
+Speech recognition runs on TinyASR (`dkaraush/tinyasr`, pinned at `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, Apache-2.0). Each downloaded pack serves only the languages it lists; dictation requires a chosen source language.
 
 These open-source models are optimized for mobile devices, keeping them lightweight and efficient. In order for the models to be compatible, our conversion tools can be used to export the models to the required format. More information on our [Versta.Models](https://github.com/FricoRico/Versta.Models) GitHub page.
 

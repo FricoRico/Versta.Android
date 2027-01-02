@@ -92,7 +92,7 @@ android {
             )
             ndk {
                 // Embed native symbol tables in the AAB so Play Android Vitals
-                // can symbolicate C++ (LeanMT/Whisper/espeak) crashes for the
+                // can symbolicate C++ (LeanMT/TinyASR/espeak) crashes for the
                 // beta. SYMBOL_TABLE only: FULL debug info would bloat the
                 // bundle past Play's upload-size comfort zone.
                 debugSymbolLevel = "SYMBOL_TABLE"
@@ -550,7 +550,7 @@ fun validateBakedCatalogs(strict: Boolean) {
                     listOf("id", "name", "base_model", "version"),
                     violations,
                 ) ?: return@forEachIndexed
-            if (!enumList(fields["architectures"], setOf("Whisper"))) {
+            if (!enumList(fields["architectures"], setOf("TinyASR"))) {
                 drift += "$where: `architectures` missing or contains unknown SpeechRecognitionArchitecture entries"
             }
             if ((fields["architectures"] as? List<*>).isNullOrEmpty()) {

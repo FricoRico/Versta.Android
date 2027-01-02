@@ -5,7 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.annotation.RequiresPermission
-import app.versta.translate.bridge.whisper.SpeechRecognitionEngine
+import app.versta.translate.bridge.tinyasr.SpeechRecognitionEngine
 import app.versta.translate.utils.SPECTRUM_BAND_COUNT
 import app.versta.translate.utils.fftMagnitudes
 import app.versta.translate.utils.spectrumBands
@@ -25,13 +25,13 @@ import kotlin.math.min
  *
  * Audio is read on a dedicated coroutine and pushed via
  * [SpeechRecognitionEngine.feed]; the recognizer's own
- * [app.versta.translate.bridge.whisper.Whisper.process] should be
+ * [app.versta.translate.bridge.tinyasr.TinyAsrEngine.process] should be
  * driven separately (e.g. on a timer) so capture and inference stay decoupled
  * and the microphone thread never blocks on model execution.
  */
 class MicrophoneCapture(
     private val recognizer: SpeechRecognitionEngine,
-    private val sampleRate: Int = WHISPER_SAMPLE_RATE,
+    private val sampleRate: Int = SPEECH_SAMPLE_RATE,
 ) : AudioCapture {
     @Volatile
     private var _record: AudioRecord? = null
@@ -129,7 +129,7 @@ class MicrophoneCapture(
     }
 
     companion object {
-        const val WHISPER_SAMPLE_RATE = 16000
+        const val SPEECH_SAMPLE_RATE = 16000
 
         // Smallest FFT worth visualizing: 256 samples at 16 kHz = 16 ms of
         // audio and ~63 Hz per bin, enough to resolve the vocal range.

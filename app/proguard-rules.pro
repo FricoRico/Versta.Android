@@ -31,19 +31,7 @@
 }
 
 # Created from C++ with FindClass + GetMethodID("<init>", ...) in
-# app/native/jni/src/whisper.cc (getMetrics).
--keep class app.versta.translate.core.entity.SpeechRecognitionMetrics {
-    <init>(long,long,long,double,double,double,long,long,long,int,int,long,int,boolean,float,float,float,int,int,int);
-}
-
-# Created from C++ with FindClass + GetMethodID("<init>", ...) in
 # app/native/jni/src/ocr/engine.cc (marshalLines).
 -keep class app.versta.translate.core.entity.OcrDetectedLine {
     <init>(float[],java.lang.String,float,int,int,boolean,int,byte[],int,int,float[]);
-}
-
-# Resolved by name via GetObjectClass + GetMethodID in whisper.cc
-# (setCallback); keep the callback name on every implementer.
--keepclassmembers class * implements app.versta.translate.bridge.whisper.WhisperSegmentCallback {
-    void onSegment(java.lang.String,long,long,int[]);
 }

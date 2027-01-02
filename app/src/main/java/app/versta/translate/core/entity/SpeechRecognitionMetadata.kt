@@ -8,7 +8,7 @@ import kotlin.io.path.exists
 enum class SpeechRecognitionArchitecture(
     val value: String,
 ) {
-    Whisper("Whisper"),
+    TinyASR("TinyASR"),
 }
 
 @Serializable

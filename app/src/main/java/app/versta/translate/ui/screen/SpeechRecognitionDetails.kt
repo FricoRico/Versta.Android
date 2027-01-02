@@ -42,6 +42,7 @@ import app.versta.translate.adapter.outbound.SpeechRecognitionMockInference
 import app.versta.translate.core.entity.ExternalSpeechRecognitionModelDefinition
 import app.versta.translate.core.entity.ExternalSpeechRecognitionModels
 import app.versta.translate.core.entity.Language
+import app.versta.translate.core.entity.speechRecognitionLanguageCode
 import app.versta.translate.core.model.LanguageViewModel
 import app.versta.translate.core.model.NavigationViewModel
 import app.versta.translate.core.model.ScaffoldViewModel
@@ -78,9 +79,10 @@ fun SpeechRecognitionDetails(
     val languages =
         model!!
             .languages
+            .mapNotNull { speechRecognitionLanguageCode(it) }
             .filter { it in translationLanguageIsoCodes }
+            .distinct()
             .map { Language.fromIsoCode(it) }
-            .distinctBy { it.isoCode }
             .sortedBy { it.name }
 
     var toDelete by remember { mutableStateOf<String?>(null) }
@@ -166,7 +168,7 @@ fun SpeechRecognitionDetailsPreview() {
         )
 
     SpeechRecognitionDetails(
-        id = "whisper-base-en",
+        id = "en-es-it-pt",
         innerPadding = PaddingValues(),
         scaffoldViewModel =
             ScaffoldViewModel(

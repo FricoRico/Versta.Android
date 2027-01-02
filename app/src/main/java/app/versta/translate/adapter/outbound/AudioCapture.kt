@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Lifecycle contract for audio capture feeding a recognizer. Implemented by
  * [MicrophoneCapture]; defined as an interface so
- * [WhisperSpeechRecognition] can drive a test double that never touches
+ * [TinyAsrSpeechRecognition] can drive a test double that never touches
  * [android.media.AudioRecord].
  */
 interface AudioCapture {

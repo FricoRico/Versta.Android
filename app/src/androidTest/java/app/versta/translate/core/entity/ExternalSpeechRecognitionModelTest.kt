@@ -8,12 +8,12 @@ import org.junit.Test
 
 class ExternalSpeechRecognitionModelTest {
     private fun definition(
-        id: String = "whisper-base-en",
-        name: String = "Whisper Base (English)",
-        baseModel: String = "openai/whisper-base.en",
-        architectures: List<SpeechRecognitionArchitecture> = listOf(SpeechRecognitionArchitecture.Whisper),
-        languages: List<String> = listOf("en"),
-        size: Long = 147322514,
+        id: String = "fr-de",
+        name: String = "TinyASR fr-de",
+        baseModel: String = "TelegramMessenger/TinyASR",
+        architectures: List<SpeechRecognitionArchitecture> = listOf(SpeechRecognitionArchitecture.TinyASR),
+        languages: List<String> = listOf("fr", "de"),
+        size: Long = 34194779,
         version: String = "v1.0.0",
         bundle: String = "https://mock.versta.app/bundle.tar.gz",
         checksum: String = "https://mock.versta.app/bundle.tar.gz.sha256",
@@ -87,17 +87,17 @@ class ExternalSpeechRecognitionModelTest {
 
     @Test
     fun definition_bundleUri_parses() {
-        val model = definition(bundle = "https://mock.versta.app/whisper-base-en.tar.gz")
+        val model = definition(bundle = "https://mock.versta.app/tinyasr.fr-de-bundle.tar.gz")
 
-        assertEquals("https://mock.versta.app/whisper-base-en.tar.gz", model.bundleUri().toString())
+        assertEquals("https://mock.versta.app/tinyasr.fr-de-bundle.tar.gz", model.bundleUri().toString())
     }
 
     @Test
     fun definition_checksumUri_parses() {
-        val model = definition(checksum = "https://mock.versta.app/whisper-base-en.tar.gz.sha256")
+        val model = definition(checksum = "https://mock.versta.app/tinyasr.fr-de-bundle.tar.sha256")
 
         assertEquals(
-            "https://mock.versta.app/whisper-base-en.tar.gz.sha256",
+            "https://mock.versta.app/tinyasr.fr-de-bundle.tar.sha256",
             model.checksumUri().toString(),
         )
     }
@@ -121,10 +121,10 @@ class ExternalSpeechRecognitionModelTest {
 
     @Test
     fun downloadTask_getName_returnsModelName() {
-        val model = definition(name = "Whisper Base (English)")
+        val model = definition(name = "TinyASR fr-de")
         val task = ExternalSpeechRecognitionDownloadTask(model = model, status = DownloadStatus.Idle)
 
-        assertEquals("Whisper Base (English)", task.getName())
+        assertEquals("TinyASR fr-de", task.getName())
     }
 
     @Test
